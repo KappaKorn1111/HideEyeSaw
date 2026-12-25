@@ -1,0 +1,8 @@
+{
+  "bootloader": "hideeyesaw-mcu-boot",
+  "version": "0.1.0",
+  "secure_boot": true,
+  "slots": ["A", "B"],
+  "rollback_supported": true,
+  "signature_alg": "ecdsa-p256"
+}

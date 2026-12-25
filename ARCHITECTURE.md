@@ -1,0 +1,90 @@
+# Architecture — HideEyeSaw
+
+## System Boundaries
+
+HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrate only through explicit schemas, typed APIs, or documented manifests — never by silently reaching into another package’s internals.
+
+| Area | Path | Responsibility |
+|---|---|---|
+| Defensive core | `core/*` | Evidence, detection, timeline, scoring, policy, orchestration, reporting, update validation |
+| Operator console | `console/` | Local UI shell for boundaries, loop status, Fortress summary |
+| Firmware | `firmware/` | Target manifests, boot metadata, SWUpdate definitions, deterministic build metadata |
+| Virtual hardware | `virtual-hardware/` | Device definitions, QEMU/Renode descriptors, scenario harness |
+| Rules | `rules/` | Sigma + `custom/` detection rules, rule schemas, fixtures |
+| Data schemas | `schemas/` | Versioned interchange contracts |
+| Tests | `tests/` | Integration, e2e, security, regression, fixtures |
+| Scripts | `scripts/` | Fail-closed automation for schemas/firmware/virtual/security |
+| Docs | `docs/` | Charter, security, operations, ADRs |
+
+## Component Responsibilities
+
+- **artifact-intake** — hash, provenance, immutable acceptance
+- **evidence** — seal, verify, access audit events
+- **detection** — rule pre-validation, evidence-linked results
+- **timeline** — normalize, deterministic sort, correlate
+- **scoring** — Prompt 01 priority/confidence formula
+- **policy** — Fortress gate evaluator
+- **orchestration** — operating loop + approval state machine
+- **reporting** — facts / inferences / uncertainty / AI-assisted labels
+- **update-validation** — SWUpdate signature/hash/hardware/rollback contract
+
+## Data Flows
+
+```text
+Artifact bytes + provenance
+  -> artifact-intake (sha256 + validate)
+  -> evidence (seal + audit)
+  -> detection / timeline / scoring
+  -> reporting (labeled statements)
+  -> orchestration review
+  -> (human approval) remediate / update / recover
+  -> update-validation + virtual-hardware verification
+```
+
+## Evidence Lifecycle
+
+1. Collect under authorization
+2. Hash and preserve (intake)
+3. Seal as evidence with integrity digest
+4. Analyze / detect / score with citations
+5. Review and retain per policy
+6. Export only with audited justification
+
+## Firmware / Update Lifecycle
+
+1. Build firmware metadata + payload (deterministic record)
+2. Sign and hash package
+3. Validate hardware compatibility and rollback readiness
+4. Exercise virtual scenarios (install / reject / interrupt / rollback)
+5. Require human approval for production update
+6. Verify health; roll back on failure
+
+## AI Permissions
+
+AI systems may:
+
+- Propose detections, code changes, firmware patches, and report language
+- Assist analysts inside the console/workflows
+
+AI systems may **not**:
+
+- Approve high-impact actions
+- Sign updates
+- Disable Fortress gates
+- Bypass audit or provenance requirements
+
+## Human Approval Points
+
+Mandatory human approval before:
+
+- `Remediate`
+- `Update`
+- `Recover`
+- Enabling controlled untrusted execution sandboxes
+
+## Failure and Recovery Behavior
+
+- Validation failures fail closed (non-zero exit, rejected decision)
+- Update interruption or post-update health failure triggers rollback to previous slot
+- Missing QEMU/Renode is reported honestly; contract tests still run via deterministic simulator
+- Security scanner findings block commits/CI

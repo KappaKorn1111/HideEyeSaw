@@ -1,0 +1,9 @@
+{
+  "target_id": "hes-mcu-cortex-m4",
+  "board": "hes-mcu",
+  "architecture": "armv7em",
+  "mcu": "STM32-class-cortex-m4",
+  "flash_kb": 512,
+  "ram_kb": 128,
+  "bootloader": "firmware/boot/mcu-boot.json"
+}

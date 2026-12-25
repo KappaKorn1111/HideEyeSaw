@@ -1,0 +1,15 @@
+{
+  "scenario_id": "update-reject-incompatible",
+  "device": "hes-devkit",
+  "steps": ["boot", "validate_update"],
+  "package": {
+    "signed": true,
+    "hash_valid": true,
+    "hardware_compatible": false,
+    "rollback_ready": true
+  },
+  "expect": {
+    "update": "rejected",
+    "reason": "incompatible_hardware"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "emulator": "qemu",
+  "machine": "virt",
+  "cpu": "cortex-a57",
+  "memory_mb": 512,
+  "device_definition": "virtual-hardware/device-definitions/hes-devkit.json",
+  "firmware": "firmware/build/rootfs.img",
+  "network": "none",
+  "snapshot_required": true,
+  "offline_required": true
+}

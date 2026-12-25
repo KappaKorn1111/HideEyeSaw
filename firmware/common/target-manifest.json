@@ -1,0 +1,19 @@
+{
+  "product": "HideEyeSaw",
+  "targets": [
+    {
+      "id": "hes-devkit-aarch64",
+      "board": "hes-devkit",
+      "architecture": "aarch64",
+      "family": "embedded-linux",
+      "secure_boot": true
+    },
+    {
+      "id": "hes-mcu-cortex-m4",
+      "board": "hes-mcu",
+      "architecture": "armv7em",
+      "family": "microcontroller",
+      "secure_boot": true
+    }
+  ]
+}

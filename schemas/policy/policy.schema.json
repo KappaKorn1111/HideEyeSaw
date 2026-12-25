@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hideeyesaw.local/schemas/policy/v1/policy.schema.json",
+  "title": "HideEyeSaw Fortress Policy Context",
+  "description": "Fortress gate evaluation context (schema version 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "firmware_signed",
+    "hash_valid",
+    "hardware_compatible",
+    "rollback_ready",
+    "sandbox_isolation_enabled",
+    "human_approval_present",
+    "high_impact_action",
+    "provenance_present",
+    "audit_enabled",
+    "prohibited_capability_requested"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "firmware_signed": { "type": "boolean" },
+    "hash_valid": { "type": "boolean" },
+    "hardware_compatible": { "type": "boolean" },
+    "rollback_ready": { "type": "boolean" },
+    "sandbox_isolation_enabled": { "type": "boolean" },
+    "human_approval_present": { "type": "boolean" },
+    "high_impact_action": { "type": "boolean" },
+    "provenance_present": { "type": "boolean" },
+    "audit_enabled": { "type": "boolean" },
+    "prohibited_capability_requested": { "type": "boolean" }
+  }
+}

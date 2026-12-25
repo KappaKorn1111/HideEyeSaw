@@ -1,0 +1,27 @@
+{
+  "software": {
+    "version": "0.1.0",
+    "product": "HideEyeSaw",
+    "hardware": ["hes-devkit"],
+    "images": [
+      {
+        "filename": "rootfs.img",
+        "sha256": "REPLACE_WITH_PAYLOAD_SHA256",
+        "type": "raw",
+        "compressed": false
+      }
+    ],
+    "stable": {
+      "copy1": {
+        "images": [
+          {
+            "filename": "rootfs.img",
+            "device": "/dev/update-slot-b"
+          }
+        ]
+      }
+    }
+  },
+  "rollback_required": true,
+  "signature_required": true
+}

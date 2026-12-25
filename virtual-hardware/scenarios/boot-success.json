@@ -1,0 +1,9 @@
+{
+  "scenario_id": "boot-success",
+  "device": "hes-devkit",
+  "steps": ["power_on", "secure_boot_verify", "health_report"],
+  "expect": {
+    "boot": "success",
+    "health": "ok"
+  }
+}

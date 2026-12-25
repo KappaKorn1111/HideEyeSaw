@@ -1,0 +1,12 @@
+{
+  "device_id": "hes-mcu",
+  "product": "HideEyeSaw",
+  "architecture": "armv7em",
+  "board": "hes-mcu",
+  "revision": "A",
+  "secure_boot": true,
+  "slots": ["A", "B"],
+  "health_endpoint": "virtual://hes-mcu/health",
+  "qemu_machine": null,
+  "renode_platform": "platforms/hes-mcu.repl"
+}

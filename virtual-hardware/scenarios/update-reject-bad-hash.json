@@ -1,0 +1,15 @@
+{
+  "scenario_id": "update-reject-bad-hash",
+  "device": "hes-devkit",
+  "steps": ["boot", "validate_update"],
+  "package": {
+    "signed": true,
+    "hash_valid": false,
+    "hardware_compatible": true,
+    "rollback_ready": true
+  },
+  "expect": {
+    "update": "rejected",
+    "reason": "bad_hash"
+  }
+}

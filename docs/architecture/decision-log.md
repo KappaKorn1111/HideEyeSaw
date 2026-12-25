@@ -1,0 +1,19 @@
+# Table 1 — Decision Log (D-001 through D-010)
+
+| ID | Decision | Rationale | Status | Date |
+|---|---|---|---|---|
+| **D-001** | HideEyeSaw is a defensive-only platform; offensive capabilities are out of scope and rejected by Fortress. | Prevents dual-use drift and clarifies contributor boundaries. | Accepted | 2026-12-25 |
+| **D-002** | Project name is **HideEyeSaw**. Do not invent additional unapproved project/subsystem marketing names. Custom rules live under HideEyeSaw / `rules/custom/`. | Keeps branding and package identity consistent across docs, crates, and console. | Accepted | 2026-12-25 |
+| **D-003** | Local-first architecture: core workflows must function without mandatory cloud services. | Privacy, air-gapped lab compatibility, and operator control. | Accepted | 2026-12-25 |
+| **D-004** | Monorepo foundation with strict package boundaries (`core`, `console`, `firmware`, `virtual-hardware`, `rules`, `schemas`, `tests`, `scripts`, `docs`). | Shared schemas/contracts with clear ownership and CI cohesion. | Accepted | 2026-12-25 |
+| **D-005** | Rust implements the shared defensive core; TypeScript implements the operator console shell. | Memory/safety for evidence & policy paths; rapid UI iteration for operators. | Accepted | 2026-12-25 |
+| **D-006** | Human approval is mandatory for high-impact stages: Remediate, Update, Recover. AI cannot self-approve. | Design principles 4 and 5; Fortress `AiSelfApproval` gate. | Accepted | 2026-12-25 |
+| **D-007** | Scoring uses `priority = severity * confidence * asset_importance` with confidence weights 25/25/20/15/10/5. | Single auditable scoring contract across console, reports, and orchestration. | Accepted | 2026-12-25 |
+| **D-008** | Updates must be signed, hash-verified, hardware-compatible, and rollback-tested before install. | Fail-safe recovery and secure-update mission requirements. | Accepted | 2026-12-25 |
+| **D-009** | JSON schemas are versioned (`schema_version`) and reject unknown fields (`additionalProperties: false`). | Deterministic validation and explicit migrations. | Accepted | 2026-12-25 |
+| **D-010** | CI and `make ci` are release-blocking Fortress gates; secrets/keys/prohibited content scanners are mandatory. | Repository protection and reproducible quality bar. | Accepted | 2026-12-25 |
+
+## Notes
+
+- Detailed ADR write-ups for monorepo/Rust/console/local-first/CI live in `docs/decisions/`.
+- Changes to accepted decisions require a new ADR and an update to this table.

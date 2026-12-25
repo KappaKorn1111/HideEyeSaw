@@ -1,0 +1,9 @@
+{
+  "target_id": "hes-devkit-aarch64",
+  "board": "hes-devkit",
+  "architecture": "aarch64",
+  "kernel": "linux-lts",
+  "rootfs": "hideeyesaw-minimal",
+  "device_tree": "firmware/boot/hes-devkit.dts",
+  "update_handler": "swupdate"
+}

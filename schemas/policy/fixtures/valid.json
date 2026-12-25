@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "firmware_signed": true,
+  "hash_valid": true,
+  "hardware_compatible": true,
+  "rollback_ready": true,
+  "sandbox_isolation_enabled": true,
+  "human_approval_present": true,
+  "high_impact_action": true,
+  "provenance_present": true,
+  "audit_enabled": true,
+  "prohibited_capability_requested": false
+}

@@ -1,0 +1,29 @@
+/dts-v1/;
+
+/ {
+    compatible = "hideeyesaw,hes-devkit";
+    model = "HideEyeSaw Development Kit";
+
+    chosen {
+        bootargs = "console=ttyS0,115200 earlycon";
+        stdout-path = "serial0:115200n8";
+    };
+
+    memory@40000000 {
+        device_type = "memory";
+        reg = <0x0 0x40000000 0x0 0x20000000>;
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        serial0: serial@9000000 {
+            compatible = "arm,pl011", "arm,primecell";
+            reg = <0x0 0x9000000 0x0 0x1000>;
+            status = "okay";
+        };
+    };
+};
