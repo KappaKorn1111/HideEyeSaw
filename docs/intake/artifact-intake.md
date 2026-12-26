@@ -18,7 +18,7 @@ File extensions are never trusted alone.
 ## Intake flow
 
 1. Receive input reference  
-2. Confirm authorization scope  
+2. Authorize `evidence.ingest` for the actor in the declared case; a refusal ends here, before the source is read  
 3. Apply path and resource limits  
 4. Inspect metadata  
 5. Detect actual type  
@@ -42,7 +42,13 @@ Validating/parsing may also transition to `quarantined` or `rejected`. Any activ
 cargo run -p hideeyesaw-artifact-intake --bin hideeyesaw-intake -- <command.json|->
 ```
 
-Commands include `intake_artifact`, `list_quarantine`, `release_quarantine`, `reject_quarantine`, and `show_limits`.
+Commands include `intake_artifact`, `list_quarantine`, `release_quarantine`, `reject_quarantine`, and `show_limits`. All but `show_limits` take the `workspace`, whose `authorization.db` must be bootstrapped first (see `docs/policy/authorization.md`). The quarantine commands take an `actor_id`, and an `approval_id` once approved.
+
+`authorized_root` and `allow_encrypted_archives` are limits the caller declares, not permissions.
+
+## Vault hand-off
+
+Accepted single files can go to an existing vault. The vault authorizes the actor again from its own database. If it refuses, does not exist, or requires encryption, the content stays at the intake layer and the result carries a warning. Intake never creates a vault. It holds no vault key, so encrypted vaults must be written through the vault itself.
 
 ## Fortress guarantees
 

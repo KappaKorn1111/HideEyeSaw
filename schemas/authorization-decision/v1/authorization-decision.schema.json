@@ -17,7 +17,8 @@
     "approval_required",
     "decision_timestamp",
     "evaluation_duration_us",
-    "redacted_context_summary"
+    "redacted_context_summary",
+    "security_audit_event"
   ],
   "properties": {
     "schema_version": {

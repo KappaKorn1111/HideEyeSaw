@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, Utc};
-use hideeyesaw_domain::{sha256_canonical, EntityId};
+use hideeyesaw_domain::{sha256_canonical, EntityId, SchemaVersion};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -88,6 +88,8 @@ impl ApproverType {
 /// Approval request bound to an exact authorization request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ApprovalRecord {
+    /// Schema version.
+    pub schema_version: SchemaVersion,
     /// Approval id.
     pub approval_id: String,
     /// Bound request id.
@@ -101,6 +103,7 @@ pub struct ApprovalRecord {
     /// Resource type string.
     pub resource_type: String,
     /// Case the resource belongs to, which limits who may decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_reference: Option<String>,
     /// Hash of resource state at request time.
     pub resource_state_hash: String,
@@ -121,8 +124,10 @@ pub struct ApprovalRecord {
     /// Approval state.
     pub approval_state: ApprovalState,
     /// Decision timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_timestamp: Option<DateTime<Utc>>,
     /// Decision reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision_reason: Option<String>,
     /// Policy version snapshot.
     pub policy_version: String,
@@ -236,6 +241,7 @@ impl ApprovalStore {
         // High-risk and all approval-gated actions require human approvers.
         let required_approver_type = ApproverType::HumanUser;
         let record = ApprovalRecord {
+            schema_version: SchemaVersion::v1(),
             approval_id: EntityId::new_v7().to_string(),
             request_id: request.request_id.clone(),
             subject_id: request.subject.subject_id.clone(),

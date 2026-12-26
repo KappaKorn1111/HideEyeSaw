@@ -50,6 +50,7 @@ fn request(subject_id: &str, case: &str, action: Action) -> AuthorizationRequest
     let mut attributes = Map::new();
     attributes.insert("case_membership".into(), json!([case]));
     AuthorizationRequest {
+        schema_version: SchemaVersion::v1(),
         request_id: EntityId::new_v7().to_string(),
         subject: Subject {
             subject_id: subject_id.into(),

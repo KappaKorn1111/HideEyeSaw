@@ -24,7 +24,9 @@ Includes `unsupported_type`, `malformed_*`, `invalid_encoding`, `hash_failure`, 
 ## Rules
 
 - Quarantined content is never executed, treated as trusted evidence, auto-exported, or sent to external services  
-- Release requires explicit authorization and creates a new audit / chain-of-custody style event  
+- Listing shows only items the caller may inspect  
+- Release needs `evidence.release` in the item's case and an approval bound to the justification; rejection needs `evidence.reject`  
+- Items quarantined before cases were recorded have no case and cannot be listed, released or rejected  
 - Rejection retains the audit record  
 - Actions are idempotent and never overwrite a different object  
 - If integrity metadata cannot be obtained safely, the input is rejected before storage

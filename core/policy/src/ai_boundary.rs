@@ -116,10 +116,12 @@ mod tests {
     use crate::resource::{ResourceAttributes, ResourceType};
     use crate::subject::{AuthenticationContext, IdentityStatus, Subject, SubjectType};
     use chrono::Utc;
+    use hideeyesaw_domain::SchemaVersion;
     use serde_json::Map;
 
     fn ai_request(action: Action) -> AuthorizationRequest {
         AuthorizationRequest {
+            schema_version: SchemaVersion::v1(),
             request_id: "r1".into(),
             subject: Subject {
                 subject_id: "ai-1".into(),

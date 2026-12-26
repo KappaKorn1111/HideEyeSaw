@@ -75,24 +75,33 @@ pub struct ResourceAttributes {
     /// Resource type.
     pub resource_type: ResourceType,
     /// Owner reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_reference: Option<String>,
     /// Classification label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<String>,
     /// Lifecycle state.
     pub lifecycle_state: String,
     /// Related case id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_reference: Option<String>,
     /// Related device id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_reference: Option<String>,
     /// Provenance status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provenance_status: Option<String>,
     /// Integrity status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub integrity_status: Option<String>,
     /// Quarantine status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_status: Option<String>,
     /// Sensitivity label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sensitivity: Option<String>,
     /// Creating actor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_by: Option<String>,
     /// Created at.
     pub created_at: DateTime<Utc>,

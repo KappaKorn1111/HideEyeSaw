@@ -22,7 +22,12 @@
     "approval_state",
     "policy_version",
     "created_at",
-    "updated_at"
+    "updated_at",
+    "resource_type",
+    "required_approver_count",
+    "request_nonce",
+    "reuse_allowed",
+    "consumed"
   ],
   "properties": {
     "schema_version": {
@@ -51,7 +56,7 @@
     "resource_id": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 256
+      "maxLength": 4096
     },
     "resource_state_hash": {
       "type": "string",
@@ -113,13 +118,39 @@
     "policy_version": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 64
+      "maxLength": 128
     },
     "created_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
     },
     "updated_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "resource_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "case_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "required_approver_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16
+    },
+    "request_nonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "reuse_allowed": {
+      "type": "boolean"
+    },
+    "consumed": {
+      "type": "boolean"
     }
   }
 }

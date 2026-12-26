@@ -470,6 +470,7 @@ fn an_evaluation_over_its_time_limit_is_denied() {
     let mut evaluator = AuthorizationEvaluator::new(&policies, &approvals, &log, AT);
     let request = |nonce: &str| -> AuthorizationRequest {
         serde_json::from_value(json!({
+            "schema_version": "1.0.0",
             "request_id": nonce,
             "subject": subject,
             "action": "evidence.read",

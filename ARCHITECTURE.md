@@ -26,7 +26,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 - **timeline** — normalize, deterministic sort, correlate
 - **scoring** — Prompt 01 priority/confidence formula
 - **policy** — deny-by-default ABAC authorization engine, human approvals, decision logs, plus Fortress gate evaluator
-- **orchestration** — operating loop + approval state machine
+- **orchestration** — operating loop + approval state machine; gate decisions are authorized by `policy`
 - **reporting** — facts / inferences / uncertainty / AI-assisted labels
 - **update-validation** — SWUpdate signature/hash/hardware/rollback contract
 

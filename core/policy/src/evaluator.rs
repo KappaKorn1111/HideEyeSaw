@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use hideeyesaw_domain::{Policy, PolicyEffect, PolicyLifecycle};
+use hideeyesaw_domain::{Policy, PolicyEffect, PolicyLifecycle, SchemaVersion};
 use serde_json::json;
 
 use crate::action::Action;
@@ -173,6 +173,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         let ai = evaluate_ai_boundary(request);
         if ai.blocked {
             return Ok(AuthorizationDecision {
+                schema_version: SchemaVersion::v1(),
                 decision_id: decision_id.into(),
                 request_id: request.request_id.clone(),
                 effect: DecisionEffect::Deny,
@@ -235,6 +236,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         denies.sort_by(|a, b| b.priority.cmp(&a.priority));
         if let Some(deny) = denies.first() {
             return Ok(AuthorizationDecision {
+                schema_version: SchemaVersion::v1(),
                 decision_id: decision_id.into(),
                 request_id: request.request_id.clone(),
                 effect: DecisionEffect::Deny,
@@ -298,6 +300,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         }
 
         Ok(AuthorizationDecision {
+            schema_version: SchemaVersion::v1(),
             decision_id: decision_id.into(),
             request_id: request.request_id.clone(),
             effect: DecisionEffect::Allow,
@@ -345,6 +348,7 @@ impl<'a> AuthorizationEvaluator<'a> {
                 }
                 Ok(record) => {
                     return Ok(AuthorizationDecision {
+                        schema_version: SchemaVersion::v1(),
                         decision_id: decision_id.into(),
                         request_id: request.request_id.clone(),
                         effect: DecisionEffect::Allow,
@@ -403,6 +407,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         };
 
         Ok(AuthorizationDecision {
+            schema_version: SchemaVersion::v1(),
             decision_id: decision_id.into(),
             request_id: request.request_id.clone(),
             effect: DecisionEffect::PendingApproval,

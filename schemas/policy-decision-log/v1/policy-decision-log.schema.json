@@ -47,7 +47,6 @@
     },
     "subject_id": {
       "type": "string",
-      "minLength": 1,
       "maxLength": 256
     },
     "subject_type": {
@@ -62,8 +61,7 @@
     },
     "resource_id": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 256
+      "maxLength": 4096
     },
     "resource_type": {
       "type": "string",

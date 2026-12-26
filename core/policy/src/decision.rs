@@ -1,6 +1,7 @@
 //! Authorization decision model and reason codes.
 
 use chrono::{DateTime, Utc};
+use hideeyesaw_domain::SchemaVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -154,6 +155,8 @@ impl ReasonCode {
 /// Structured authorization decision.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizationDecision {
+    /// Schema version.
+    pub schema_version: SchemaVersion,
     /// Decision identifier.
     pub decision_id: String,
     /// Request identifier.
@@ -171,6 +174,7 @@ pub struct AuthorizationDecision {
     /// Whether approval is required.
     pub approval_required: bool,
     /// Approval id when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
     /// Decision timestamp (UTC).
     pub decision_timestamp: DateTime<Utc>,
@@ -179,6 +183,7 @@ pub struct AuthorizationDecision {
     /// Redacted context summary (no secrets).
     pub redacted_context_summary: String,
     /// Optional failure code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_code: Option<String>,
     /// Whether a security audit event should be raised.
     pub security_audit_event: bool,
@@ -200,6 +205,7 @@ impl AuthorizationDecision {
             DecisionEffect::Deny
         };
         Self {
+            schema_version: SchemaVersion::v1(),
             decision_id: decision_id.into(),
             request_id: request_id.into(),
             effect,

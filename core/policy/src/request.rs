@@ -1,6 +1,7 @@
 //! Normalized authorization request model.
 
 use chrono::{DateTime, Utc};
+use hideeyesaw_domain::SchemaVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -18,22 +19,30 @@ pub struct EnvironmentContext {
     /// Current evaluation time (UTC).
     pub current_time: DateTime<Utc>,
     /// Authentication strength observed for this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication_strength: Option<String>,
     /// Device trust state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_trust_state: Option<String>,
     /// Network state label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_state: Option<String>,
     /// Session state label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_state: Option<String>,
     /// Case state label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<String>,
     /// Update state label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_state: Option<String>,
     /// Approval context reference (approval_id) when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_context: Option<String>,
     /// Emergency mode flag.
     pub emergency_mode: bool,
     /// Policy version pin (optional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy_version: Option<String>,
     /// Maximum request age accepted (seconds); stale beyond this fails closed.
     pub max_request_age_seconds: u64,
@@ -66,6 +75,8 @@ impl Default for EnvironmentContext {
 /// Must not contain passwords, tokens, private keys, or raw sensitive evidence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AuthorizationRequest {
+    /// Schema version.
+    pub schema_version: SchemaVersion,
     /// Request identifier.
     pub request_id: String,
     /// Subject.
@@ -83,6 +94,7 @@ pub struct AuthorizationRequest {
     /// Request nonce (anti-replay).
     pub request_nonce: String,
     /// Client reference (non-authoritative).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_reference: Option<String>,
     /// Correlation id.
     pub correlation_id: String,

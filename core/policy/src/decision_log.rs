@@ -95,6 +95,7 @@ pub struct DecisionLogRecord {
     /// Policy versions.
     pub policy_versions: Vec<String>,
     /// Approval id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
     /// Requested scope.
     pub requested_scope: Vec<String>,
@@ -105,10 +106,12 @@ pub struct DecisionLogRecord {
     /// Enforcement point.
     pub enforcement_point: String,
     /// Failure code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_code: Option<String>,
     /// Redacted context summary.
     pub redacted_context_summary: String,
     /// Previous log hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_log_hash: Option<String>,
     /// This record hash.
     pub decision_log_hash: String,
@@ -602,10 +605,12 @@ mod tests {
     use crate::decision::{AuthorizationDecision, ReasonCode};
     use crate::resource::{ResourceAttributes, ResourceType};
     use crate::subject::{AuthenticationContext, IdentityStatus, Subject, SubjectType};
+    use hideeyesaw_domain::SchemaVersion;
     use serde_json::Map;
 
     fn sample_request() -> AuthorizationRequest {
         AuthorizationRequest {
+            schema_version: SchemaVersion::v1(),
             request_id: "req-1".into(),
             subject: Subject {
                 subject_id: "u1".into(),

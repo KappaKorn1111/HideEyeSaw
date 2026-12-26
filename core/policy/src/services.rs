@@ -7,7 +7,9 @@
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
-use hideeyesaw_domain::{sha256_canonical, EntityId, Policy, PolicyKind, PolicyLifecycle};
+use hideeyesaw_domain::{
+    sha256_canonical, EntityId, Policy, PolicyKind, PolicyLifecycle, SchemaVersion,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -312,6 +314,7 @@ impl AuthorizationServices {
             |record| (record.request_id, record.request_nonce),
         );
         let request = AuthorizationRequest {
+            schema_version: SchemaVersion::v1(),
             request_id,
             subject,
             action,

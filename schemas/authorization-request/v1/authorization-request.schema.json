@@ -8,11 +8,10 @@
   "required": [
     "schema_version",
     "request_id",
-    "subject_id",
-    "subject_type",
+    "subject",
     "action",
-    "resource_id",
-    "resource_type",
+    "resource",
+    "environment",
     "purpose",
     "requested_at",
     "request_nonce",
@@ -27,44 +26,268 @@
       "minLength": 1,
       "maxLength": 128
     },
-    "subject_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
-    },
-    "subject_type": {
-      "type": "string",
-      "enum": [
-        "human_user",
-        "service_identity",
-        "scheduled_job",
-        "background_worker",
-        "ai_agent",
-        "system_process"
-      ]
+    "subject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject_id",
+        "subject_type",
+        "identity_status",
+        "attributes",
+        "authentication_context",
+        "authorization_scope",
+        "effective_permissions",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "subject_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "subject_type": {
+          "type": "string",
+          "enum": [
+            "human_user",
+            "service_identity",
+            "scheduled_job",
+            "background_worker",
+            "ai_agent",
+            "system_process"
+          ]
+        },
+        "identity_status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "disabled",
+            "suspended",
+            "revoked",
+            "unknown"
+          ]
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "authentication_context": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "authentication_strength",
+            "authenticated_at",
+            "method"
+          ],
+          "properties": {
+            "authentication_strength": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "session_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "authenticated_at": {
+              "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+            },
+            "method": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "authorization_scope": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 256
+        },
+        "effective_permissions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "maxItems": 256
+        },
+        "created_at": {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        },
+        "updated_at": {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        }
+      }
     },
     "action": {
       "type": "string",
       "minLength": 1,
       "maxLength": 256
     },
-    "resource_id": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "resource_id",
+        "resource_type",
+        "lifecycle_state",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "resource_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "resource_type": {
+          "type": "string",
+          "enum": [
+            "user",
+            "case",
+            "evidence",
+            "job",
+            "device",
+            "update",
+            "policy",
+            "decision_log",
+            "approval",
+            "vault"
+          ]
+        },
+        "owner_reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "classification": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "lifecycle_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "case_reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "device_reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "provenance_status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "integrity_status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "quarantine_status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sensitivity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "created_by": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "created_at": {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        },
+        "updated_at": {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
     },
-    "resource_type": {
-      "type": "string",
-      "enum": [
-        "user",
-        "case",
-        "evidence",
-        "job",
-        "device",
-        "update",
-        "policy",
-        "decision_log"
-      ]
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "current_time",
+        "emergency_mode",
+        "max_request_age_seconds"
+      ],
+      "properties": {
+        "current_time": {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        },
+        "authentication_strength": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "device_trust_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "network_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "session_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "case_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "update_state": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "approval_context": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "emergency_mode": {
+          "type": "boolean"
+        },
+        "policy_version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "max_request_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "attributes": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
     },
     "purpose": {
       "type": "string",
@@ -97,6 +320,9 @@
         "maxLength": 256
       },
       "maxItems": 64
+    },
+    "bypass_attempt": {
+      "type": "boolean"
     }
   }
 }

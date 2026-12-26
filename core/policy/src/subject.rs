@@ -105,6 +105,7 @@ pub struct AuthenticationContext {
     /// Authentication strength label (e.g. `mfa`, `password`, `mtls`).
     pub authentication_strength: String,
     /// Session identifier (non-secret).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Authenticated at (UTC).
     pub authenticated_at: DateTime<Utc>,

@@ -1,21 +1,31 @@
 {
-  "schema_version": "1.0.0",
-  "approval_id": "018f1a2b-3c4d-7000-8000-0000000000dd",
-  "request_id": "018f1a2b-3c4d-7000-8000-0000000000aa",
-  "subject_id": "analyst-1",
-  "requested_action": "evidence.seal",
-  "resource_id": "018f1a2b-3c4d-7000-8000-0000000000bb",
-  "resource_state_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "requested_scope": [
-    "case:c1"
+  "approval_id": "01a2b132-6d9e-7aa1-a1fb-3cd8225ee3a0",
+  "approval_state": "approved",
+  "approver_ids": [
+    "admin-b"
   ],
-  "reason": "seal evidence",
-  "requested_at": "2024-06-01T12:00:00Z",
-  "expires_at": "2024-06-01T13:00:00Z",
+  "consumed": false,
+  "created_at": "2026-12-26T07:13:21.822639856Z",
+  "decision_reason": "enrolment checked",
+  "decision_timestamp": "2026-12-26T07:13:21.823381075Z",
+  "expires_at": "2026-12-26T08:13:21.822639856Z",
+  "policy_version": "01a2b132-6d99-7c33-8bb9-94fcd266e98f@1",
+  "reason": "policy 01a2b132-6d99-7c33-8bb9-94fcd266e98f requires approval",
+  "request_id": "01a2b132-6d9e-7aa1-a1fb-3c98224e8bb7",
+  "request_nonce": "01a2b132-6d9e-7aa1-a1fb-3cac67166e40",
+  "requested_action": "user.assign_scope",
+  "requested_at": "2026-12-26T07:13:21.822639856Z",
+  "requested_scope": [
+    "role:analyst",
+    "case:CASE-1"
+  ],
+  "required_approver_count": 1,
   "required_approver_type": "human_user",
-  "approver_ids": [],
-  "approval_state": "pending",
-  "policy_version": "1",
-  "created_at": "2024-06-01T12:00:00Z",
-  "updated_at": "2024-06-01T12:00:00Z"
+  "resource_id": "analyst",
+  "resource_state_hash": "bf8f8f4db398f02932ea01110bf2aac92f1559dc549a957b7c5bb10810085a68",
+  "resource_type": "user",
+  "reuse_allowed": false,
+  "schema_version": "1.0.0",
+  "subject_id": "admin-a",
+  "updated_at": "2026-12-26T07:13:21.823381075Z"
 }
