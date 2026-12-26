@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0.0",
+  "event_id": "018f1a2b-3c4d-7000-8000-0000000000c1",
+  "event_type": "imported",
+  "artifact_id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "actor_type": "system",
+  "actor_id": "vault",
+  "action_timestamp": "2024-06-01T12:00:00Z",
+  "reason": "artifact imported into vault",
+  "event_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "metadata": {}
+}

@@ -6,7 +6,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 
 | Area | Path | Responsibility |
 |---|---|---|
-| Defensive core | `core/*` | Domain model, evidence, detection, timeline, scoring, policy, orchestration, reporting, update validation |
+| Defensive core | `core/*` | Domain model, evidence, local vault, detection, timeline, scoring, policy, orchestration, reporting, update validation |
 | Operator console | `console/` | Terminal-inspired accessible shell: Analysis/Engineering/Cases/Evidence/Lab/Updates |
 | Firmware | `firmware/` | Target manifests, boot metadata, SWUpdate definitions, deterministic build metadata |
 | Virtual hardware | `virtual-hardware/` | Device definitions, QEMU/Renode descriptors, scenario harness |
@@ -21,6 +21,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 - **domain** — Prompt 03 entity SSOT: schemas-aligned models, lifecycle transitions, canonical hashing, evidence sealing, SQLite sealed-immutability
 - **artifact-intake** — hash, provenance, immutable acceptance
 - **evidence** — seal, verify, access audit events
+- **vault** — local evidence vault: CAS blobs, SQLite metadata, CoC, duplicates, encryption-at-rest, recovery
 - **detection** — rule pre-validation, evidence-linked results
 - **timeline** — normalize, deterministic sort, correlate
 - **scoring** — Prompt 01 priority/confidence formula
@@ -33,7 +34,8 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 
 ```text
 Artifact bytes + provenance
-  -> artifact-intake (sha256 + validate)
+  -> vault ingest (stream sha256, CAS store, encrypt-at-rest, CoC)
+  -> artifact-intake / domain Artifact validation
   -> evidence (seal + audit)
   -> detection / timeline / scoring
   -> reporting (labeled statements)

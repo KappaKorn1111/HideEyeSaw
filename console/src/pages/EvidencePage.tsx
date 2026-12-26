@@ -2,6 +2,7 @@ import { useOutletContext } from "react-router-dom";
 import { AlertBanner } from "../components/ui/AlertBanner";
 import { EmptyState } from "../components/ui/EmptyState";
 import { MetricCard } from "../components/ui/MetricCard";
+import { EMPTY_VAULT_POSTURE } from "../domain/vault";
 import { findRouteByPath } from "../navigation/routes";
 import { PageFrame } from "./PageFrame";
 
@@ -12,6 +13,7 @@ interface OutletCtx {
 export function EvidencePage() {
   const { online } = useOutletContext<OutletCtx>();
   const route = findRouteByPath("/evidence");
+  const vault = EMPTY_VAULT_POSTURE;
 
   return (
     <PageFrame
@@ -21,7 +23,9 @@ export function EvidencePage() {
       <AlertBanner status="informational" title="Sealed evidence is immutable" live="off">
         <p>
           Corrections create a new evidence record with <code>supersedes_id</code>.
-          Private forensic identifiers are not placed in URLs.
+          Private forensic identifiers are not placed in URLs. The local HideEyeSaw
+          evidence vault requires encryption at rest in production and append-only
+          chain-of-custody events.
         </p>
       </AlertBanner>
 
@@ -42,16 +46,27 @@ export function EvidencePage() {
             status="verified"
           />
           <MetricCard
-            label="Confidence"
-            value="Shown separately from severity"
-            status="informational"
+            label="Vault encryption"
+            value={vault.encryptionRequired ? "Required" : "Optional"}
+            status={vault.encryptionRequired ? "verified" : "warning"}
           />
           <MetricCard
-            label="Inferences"
-            value="Always labeled as inferred"
-            status="warning"
+            label="Local artifacts"
+            value={String(vault.artifactCount)}
+            status="informational"
           />
         </div>
+      </section>
+
+      <section className="hes-section" aria-labelledby="vault-posture">
+        <h2 id="vault-posture" className="hes-section__title">
+          Local evidence vault
+        </h2>
+        <p>
+          Content-addressed storage, SHA-256 integrity, provenance, duplicate
+          relationships, and chain-of-custody validation run in the HideEyeSaw vault.
+          Incomplete ingests stay outside validated storage until explicit repair.
+        </p>
       </section>
 
       <section className="hes-section" aria-labelledby="evidence-list">

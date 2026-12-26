@@ -16,6 +16,8 @@ HideEyeSaw’s domain model is the single source of truth for entity shape, vali
 | Job | `job` | `urn:hideeyesaw:schema:job:v1` |
 | Policy | `policy` | `urn:hideeyesaw:schema:policy:v1` |
 
+Supporting vault schemas (not parallel entity definitions): `chain-of-custody-event`, `vault-encryption`. See `docs/vault/` and ADR 0008.
+
 ## Common fields
 
 Every entity includes:

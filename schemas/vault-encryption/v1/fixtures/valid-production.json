@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0.0",
+  "encryption_enabled": true,
+  "encryption_mode": "required",
+  "algorithm_identifier": "chacha20-poly1305",
+  "key_reference": "os-keystore:hideeyesaw-vault-v1",
+  "key_provider": "memory",
+  "key_rotation_version": 1,
+  "encryption_status": "active",
+  "allow_plaintext_synthetic_fixtures": false,
+  "production": true
+}

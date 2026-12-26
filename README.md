@@ -73,7 +73,7 @@ make virtual-check virtual-boot-test virtual-update-test virtual-rollback-test
 ## Repository Structure
 
 ```text
-core/                 Rust defensive core crates (includes core/domain)
+core/                 Rust defensive core crates (includes core/domain + core/vault)
 console/              TypeScript operator console + domain validators
 firmware/             Target/boot/update metadata + build metadata
 virtual-hardware/     Device defs, QEMU/Renode descriptors, scenarios

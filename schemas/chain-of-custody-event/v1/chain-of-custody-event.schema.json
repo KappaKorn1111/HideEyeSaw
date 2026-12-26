@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:chain-of-custody-event:v1",
+  "title": "HideEyeSaw Chain-of-Custody Event",
+  "description": "Append-only chain-of-custody event for HideEyeSaw evidence vault actions.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "event_type",
+    "actor_type",
+    "actor_id",
+    "action_timestamp",
+    "reason",
+    "event_hash",
+    "metadata"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "event_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "created",
+        "received",
+        "imported",
+        "hashed",
+        "validated",
+        "stored",
+        "verified",
+        "duplicate_detected",
+        "accessed",
+        "exported",
+        "annotated",
+        "sealed",
+        "quarantined",
+        "released",
+        "archived",
+        "integrity_check_passed",
+        "integrity_check_failed",
+        "retrieval_failed",
+        "mutation_rejected",
+        "deletion_rejected",
+        "retention_action"
+      ]
+    },
+    "artifact_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "evidence_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "actor_type": {
+      "type": "string",
+      "enum": ["human", "service", "job", "system", "migration"]
+    },
+    "actor_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/nonEmptyString"
+    },
+    "action_timestamp": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "clock_uncertainty": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "source_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "destination_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "previous_event_hash": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "event_hash": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    }
+  }
+}

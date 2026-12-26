@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:vault-encryption:v1",
+  "title": "HideEyeSaw Vault Encryption Configuration",
+  "description": "Non-secret encryption-at-rest configuration for the HideEyeSaw evidence vault. Never includes key material.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "encryption_enabled",
+    "encryption_mode",
+    "algorithm_identifier",
+    "key_reference",
+    "key_provider",
+    "key_rotation_version",
+    "encryption_status",
+    "allow_plaintext_synthetic_fixtures",
+    "production"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "encryption_enabled": {
+      "type": "boolean"
+    },
+    "encryption_mode": {
+      "type": "string",
+      "enum": ["required", "optional", "disabled_for_synthetic_fixtures"]
+    },
+    "algorithm_identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "key_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Key identifier only; never key material."
+    },
+    "key_provider": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "key_rotation_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "encryption_status": {
+      "type": "string",
+      "enum": ["active", "key_unavailable", "fixture_plaintext", "failed"]
+    },
+    "allow_plaintext_synthetic_fixtures": {
+      "type": "boolean"
+    },
+    "production": {
+      "type": "boolean"
+    }
+  }
+}

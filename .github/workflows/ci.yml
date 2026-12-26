@@ -28,7 +28,7 @@ jobs:
           set -euo pipefail
           echo "+ verifying required paths"
           for path in \
-            core/domain core/artifact-intake core/evidence core/detection core/timeline core/scoring \
+            core/domain core/artifact-intake core/evidence core/vault core/detection core/timeline core/scoring \
             core/policy core/orchestration core/reporting core/update-validation \
             console/src console/tests firmware/common virtual-hardware/scenarios \
             rules/custom schemas/artifact schemas/common schemas/evidence schemas/job \
@@ -258,9 +258,13 @@ jobs:
             docs/decisions/0005-ci-release-gates.md \
             docs/decisions/0006-domain-model.md \
             docs/decisions/0007-console-shell.md \
+            docs/decisions/0008-local-evidence-vault.md \
             docs/domain/domain-model.md \
             docs/domain/schema-versioning.md \
             docs/domain/evidence-immutability.md \
+            docs/vault/evidence-vault.md \
+            docs/vault/encryption.md \
+            docs/vault/chain-of-custody.md \
             docs/console/console-shell.md \
             docs/console/accessibility.md
           do

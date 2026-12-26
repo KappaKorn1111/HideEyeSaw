@@ -5,3 +5,4 @@ export * from "./lifecycle";
 export * from "./validate";
 export * from "./canonical";
 export * from "./evidence";
+export * from "./vault";

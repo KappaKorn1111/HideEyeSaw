@@ -16,6 +16,7 @@
 | **R-010** | Dependency with incompatible license or abandoned maintenance | High | Medium | Dependency review checklist (below) before adding packages | Maintainers |
 | **R-011** | False confidence from scoring misuse | Medium | Medium | Bounds checks, weight unit tests, report fact/inference separation | Scoring |
 | **R-012** | QEMU/Renode unavailable in contributor environments | Medium | High | Honest availability probe; deterministic in-process simulator for contracts | Virtual HW |
+| **R-013** | Evidence vault integrity loss, silent overwrite, or encryption downgrade | Critical | Low | CAS + transactional metadata, append-only CoC, required AEAD, fail-closed key provider, no hash auto-repair | Vault |
 
 ## Dependency Register
 
@@ -37,6 +38,8 @@ Dependencies may be added only after review against **all 7 criteria**:
 | Rust | `sha2`, `hex` | Hashing | Lockfile pinned |
 | Rust | `thiserror` | Error types | Lockfile pinned |
 | Rust | `chrono` | Timestamps | Clock/std/serde features only |
+| Rust | `chacha20poly1305`, `rand`, `zeroize` | Vault AEAD encryption-at-rest | Pinned for Rust 1.83; no custom crypto |
+| Rust | `tempfile` | Vault/path unit tests | Dev-only |
 | TS | `react`, `react-dom` | Console UI | pnpm lockfile pinned |
 | TS | `vite`, `vitest`, `typescript`, `eslint`, `prettier` | Console toolchain | Dev-only |
 | Python | `jsonschema` | Schema validation scripts | Pinned in CI |
