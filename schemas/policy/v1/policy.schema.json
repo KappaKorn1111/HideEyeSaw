@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:hideeyesaw:schema:policy:v1",
   "title": "HideEyeSaw Policy",
-  "description": "Versioned authorization and control rule.",
+  "description": "Versioned authorization and control rule. subject/resource are selectors (Prompt 07 subject_selector/resource_selector).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -46,6 +46,7 @@
       "enum": [
         "draft",
         "active",
+        "suspended",
         "expired",
         "revoked",
         "archived"
@@ -62,18 +63,24 @@
       "enum": [
         "access",
         "evidence",
+        "case",
+        "job",
+        "device",
         "sandbox",
         "update",
         "build",
         "export",
         "retention",
-        "ai_permission"
+        "approval",
+        "ai_permission",
+        "administrative"
       ]
     },
     "subject": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 512
+      "maxLength": 512,
+      "description": "Subject selector (Prompt 07 subject_selector)."
     },
     "action": {
       "type": "string",
@@ -83,7 +90,8 @@
     "resource": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 512
+      "maxLength": 512,
+      "description": "Resource selector (Prompt 07 resource_selector)."
     },
     "effect": {
       "type": "string",
@@ -112,8 +120,30 @@
       "minLength": 1,
       "maxLength": 256
     },
+    "obligations": {
+      "type": "array",
+      "description": "Optional obligations attached to allow/require_approval.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "maxItems": 64
+    },
+    "approval_requirement": {
+      "type": "object",
+      "description": "Optional structured approval requirement.",
+      "additionalProperties": true
+    },
+    "valid_from": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
     "expires_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
     }
   },
   "examples": [

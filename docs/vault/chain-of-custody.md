@@ -3,7 +3,7 @@
 Chain-of-custody events are append-only. Each event carries:
 
 - `event_id`, `event_type`, `artifact_id` / `evidence_id`
-- `actor_type`, `actor_id`, `action_timestamp`, optional `clock_uncertainty`
+- `actor_type`, `actor_id`, `action_timestamp`, optional `clock_uncertainty`; the actor type comes from the subject directory, not the caller
 - `reason`, optional source/destination references
 - `previous_event_hash`, `event_hash` (SHA-256 of canonical JSON preimage)
 - `metadata`, `schema_version`

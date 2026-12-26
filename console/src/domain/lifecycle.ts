@@ -124,7 +124,8 @@ export const POLICY_TRANSITIONS: Readonly<
   Record<PolicyLifecycle, readonly PolicyLifecycle[]>
 > = {
   draft: ["active"],
-  active: ["expired", "revoked"],
+  active: ["suspended", "expired", "revoked"],
+  suspended: ["active", "revoked"],
   expired: ["archived"],
   revoked: ["archived"],
   archived: [],

@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:policy-decision-log:v1",
+  "title": "HideEyeSaw Policy Decision Log Record",
+  "description": "Append-only tamper-evident authorization decision log record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "decision_id",
+    "request_id",
+    "correlation_id",
+    "subject_id",
+    "subject_type",
+    "action",
+    "resource_id",
+    "resource_type",
+    "decision",
+    "reason_code",
+    "matched_policy_ids",
+    "policy_versions",
+    "requested_scope",
+    "evaluated_at",
+    "evaluation_duration_us",
+    "enforcement_point",
+    "redacted_context_summary",
+    "decision_log_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "decision_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "subject_id": {
+      "type": "string",
+      "maxLength": 256
+    },
+    "subject_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource_id": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "resource_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "pending_approval",
+        "error_denied"
+      ]
+    },
+    "reason_code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "matched_policy_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 256
+    },
+    "policy_versions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 256
+    },
+    "approval_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "requested_scope": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64
+    },
+    "evaluated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "evaluation_duration_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "enforcement_point": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "failure_code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "redacted_context_summary": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "previous_log_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "decision_log_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

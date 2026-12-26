@@ -3,6 +3,7 @@
 use crate::error::QuarantineReason;
 use crate::lifecycle::IntakeState;
 use chrono::{DateTime, Utc};
+use hideeyesaw_policy::Caller;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -146,6 +147,9 @@ pub struct AuthorizationScope {
     pub case_id: String,
     /// Actor performing intake.
     pub actor_id: String,
+    /// Approval held for this intake, when a policy required one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
     /// Root that every filesystem source must lie under. Required unless content is inline.
     #[serde(default)]
     pub authorized_root: Option<String>,
@@ -155,6 +159,15 @@ pub struct AuthorizationScope {
 }
 
 impl AuthorizationScope {
+    /// Who is asking, for the policy engine.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        Caller {
+            actor_id: self.actor_id.clone(),
+            approval_id: self.approval_id.clone(),
+        }
+    }
+
     /// Validate non-empty required fields.
     ///
     /// # Errors

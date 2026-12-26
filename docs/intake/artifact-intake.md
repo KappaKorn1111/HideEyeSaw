@@ -15,12 +15,14 @@ See also [manifests](manifests.md), [quarantine](quarantine.md), and [ADR 0009](
 | `accepted` | The original bytes are in the vault, and `artifact_id` is set. |
 | `quarantined` | The content was read and refused. It is held in quarantine, byte for byte. |
 | `rejected` | The request or source was refused before its content was read safely. Nothing is stored. |
-| `failed` | HideEyeSaw's own storage, vault, or key failed. This says nothing about the input. |
+| `failed` | HideEyeSaw's own storage, vault, key, or decision log failed, or the vault refused the actor. This says nothing about the input. |
 
 ## Requirements for a request
 
 - `case_id`, `actor_id`, `source_reference`, `declared_filename`, and `collection_method` must be present.
-- Every filesystem source needs `authorized_root`, and must lie under it.
+- The actor needs `evidence.ingest` in the declared case, in both the workspace and the vault. The workspace is checked before the source is touched, and a refusal ends as `rejected` with `unauthorized_source`. The vault is checked when content is stored, so its refusal ends as `failed`, also with `unauthorized_source`.
+- If a policy asks for approval, the manifest's `format_metadata.approval_id` names it. Repeat the same request with that `approval_id` in `authorization` once it is approved.
+- Every filesystem source needs `authorized_root`, and must lie under it. The caller declares it, along with `allow_encrypted_archives`; they limit a request but grant nothing.
 - A vault must already exist. Intake never creates a vault or a key, and accepts nothing without one.
 
 ## Formats
@@ -95,9 +97,10 @@ cargo run -p hideeyesaw-artifact-intake --bin hideeyesaw-intake -- <command.json
 
 - `ok: true` means the command ran. Read `result.result.lifecycle_state` to learn whether the input was accepted.
 - `include_records: true` adds normalized records of a single file. They contain evidence text.
+- The workspace's `authorization.db` must be bootstrapped first, or every intake is refused. See [authorization](../policy/authorization.md).
 - The other commands are `list_quarantine`, `release_quarantine`, `reject_quarantine`, and `show_limits`.
 
-The workspace holds `quarantine/`, `manifests/`, `custody/`, and `temporary/`. A custody file is a hash-chained list of events, one per line. Its last event names the vault artifact, whose own chain continues in the vault.
+The workspace holds `quarantine/`, `manifests/`, `custody/`, `temporary/`, and `authorization.db`. A custody file is a hash-chained list of events, one per line. Its last event names the vault artifact, whose own chain continues in the vault.
 
 ## Known limitations
 
@@ -107,5 +110,5 @@ The workspace holds `quarantine/`, `manifests/`, `custody/`, and `temporary/`. A
 - UTF-16 text is refused as `invalid_encoding`.
 - Each file is held in memory while it is parsed, up to `max_file_size_bytes`.
 - Custody files are tamper-evident, not signed. Someone who can rewrite a whole file can rebuild its chain.
-- The command keeps its audit log in memory for one run. The custody files are the lasting record.
+- The command keeps its audit log in memory for one run. The custody files and the authorization decision log are the lasting record.
 - The vault shortens source paths over 512 characters. The intake manifest keeps up to 4,096.

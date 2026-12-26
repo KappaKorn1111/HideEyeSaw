@@ -1,6 +1,7 @@
 //! Intake error types with structured quarantine classifications.
 
 use crate::lifecycle::IntakeState;
+use hideeyesaw_policy::AuthError;
 use thiserror::Error;
 
 const MAX_DETAIL_CHARS: usize = 512;
@@ -211,6 +212,9 @@ pub enum IntakeError {
     /// Authorization failure.
     #[error("unauthorized intake source: {0}")]
     Unauthorized(String),
+    /// A human must approve first; carries the approval id.
+    #[error("human approval required: {0}")]
+    ApprovalRequired(String),
     /// I/O or persistence failure.
     #[error("intake persistence error: {0}")]
     Persistence(String),
@@ -296,7 +300,7 @@ impl IntakeError {
                 Some(QuarantineReason::IntegrityFailure),
                 None,
             ),
-            Self::Unauthorized(_) => (
+            Self::Unauthorized(_) | Self::ApprovalRequired(_) => (
                 IntakeState::Rejected,
                 Some(QuarantineReason::UnauthorizedSource),
                 None,
@@ -314,6 +318,18 @@ impl IntakeError {
             state,
             reason,
             rule,
+        }
+    }
+}
+
+impl From<AuthError> for IntakeError {
+    fn from(err: AuthError) -> Self {
+        match err {
+            AuthError::ApprovalRequired(id) => Self::ApprovalRequired(id),
+            AuthError::Store(message)
+            | AuthError::DecisionLog(message)
+            | AuthError::Serialization(message) => Self::Persistence(message),
+            other => Self::Unauthorized(other.to_string()),
         }
     }
 }

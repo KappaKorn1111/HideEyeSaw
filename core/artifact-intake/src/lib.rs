@@ -56,7 +56,7 @@ pub use manifest::{
     base_manifest, IntakeManifest, ManifestBuilder, ManifestChildEntry, ManifestKind,
 };
 pub use path_safety::normalize_relative;
-pub use pipeline::{intake, IntakeBundle, IntakeConfig};
+pub use pipeline::{authorization_database, intake, IntakeBundle, IntakeConfig};
 pub use quarantine::{
     QuarantineRecord, QuarantineReport, QuarantineRequest, QuarantineStore, ReviewAuthorization,
     ReviewStatus,

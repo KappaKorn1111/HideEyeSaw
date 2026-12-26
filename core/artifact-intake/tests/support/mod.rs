@@ -10,6 +10,7 @@ use hideeyesaw_artifact_intake::{
     QuarantineReason, QuarantineStatus, SourceType, ValidationStatus,
 };
 use hideeyesaw_domain::{AuditLog, AuditOutcome, EntityId};
+use hideeyesaw_policy::{AuthError, AuthorizationServices, Caller, EnforcementPoint, SubjectType};
 use hideeyesaw_vault::{ChainEventType, EncryptionConfig, UnavailableKeyProvider, Vault};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,36 @@ use tempfile::TempDir;
 
 /// Text planted in fixtures that must never reach the audit log or custody chain.
 pub const MARKER: &str = "SENSITIVE-CONTENT-MARKER";
+
+pub const AT: EnforcementPoint = EnforcementPoint::Intake;
+
+/// Give a new subject one role in one case, through the real two-person approval.
+pub fn enroll(auth: &AuthorizationServices, id: &str, kind: SubjectType, role: &str, case: &str) {
+    let (roles, cases) = ([role.to_string()], [case.to_string()]);
+    let admin = Caller::from("admin-a");
+    auth.register_subject(&admin, id, kind, AT).unwrap();
+    let Err(AuthError::ApprovalRequired(approval)) = auth.grant(&admin, id, &roles, &cases, AT)
+    else {
+        panic!("granting access must need approval");
+    };
+    auth.approve(&"admin-b".into(), &approval, "enrolment", AT)
+        .unwrap();
+    let caller = Caller::with_approval("admin-a", approval);
+    auth.grant(&caller, id, &roles, &cases, AT).unwrap();
+}
+
+/// Bootstrap a database and enrol the actor every fixture request names.
+pub fn staff(auth: &AuthorizationServices) {
+    auth.bootstrap(&["admin-a".into(), "admin-b".into()])
+        .unwrap();
+    enroll(
+        auth,
+        "analyst-test",
+        SubjectType::HumanUser,
+        "analyst",
+        "CASE-TEST",
+    );
+}
 
 pub struct Lab {
     pub dir: TempDir,
@@ -33,7 +64,7 @@ impl Lab {
         let root = dir.path().join("authorized");
         fs::create_dir(&root).unwrap();
         let vault_root = dir.path().join("vault");
-        Vault::initialize_vault(
+        let vault = Vault::initialize_vault(
             &vault_root,
             EncryptionConfig::synthetic_fixture_plaintext(),
             Arc::new(UnavailableKeyProvider::new("fixture-none")),
@@ -41,7 +72,9 @@ impl Lab {
             1 << 30,
         )
         .unwrap();
+        staff(vault.authorization());
         let mut cfg = IntakeConfig::under_workspace(dir.path().join("workspace")).unwrap();
+        staff(&cfg.authorization);
         cfg.vault_root = Some(vault_root.clone());
         Self {
             dir,
@@ -71,6 +104,7 @@ impl Lab {
             authorization: AuthorizationScope {
                 case_id: "CASE-TEST".into(),
                 actor_id: "analyst-test".into(),
+                approval_id: None,
                 authorized_root: Some(self.root.display().to_string()),
                 allow_encrypted_archives: false,
             },
@@ -100,7 +134,7 @@ impl Lab {
     }
 
     pub fn stored_count(&self) -> usize {
-        self.vault().list_artifacts().unwrap().len()
+        self.vault().list_artifacts("analyst-test").unwrap().len()
     }
 
     /// An accepted file must be readable from the vault, byte for byte.

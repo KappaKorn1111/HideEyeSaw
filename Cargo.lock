@@ -329,8 +329,10 @@ dependencies = [
  "csv",
  "hex",
  "hideeyesaw-domain",
+ "hideeyesaw-policy",
  "hideeyesaw-vault",
  "quick-xml",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",
@@ -383,6 +385,7 @@ name = "hideeyesaw-orchestration"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hideeyesaw-policy",
  "serde",
  "serde_json",
  "thiserror",
@@ -392,9 +395,16 @@ dependencies = [
 name = "hideeyesaw-policy"
 version = "0.1.0"
 dependencies = [
+ "chrono",
+ "hex",
+ "hideeyesaw-domain",
+ "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

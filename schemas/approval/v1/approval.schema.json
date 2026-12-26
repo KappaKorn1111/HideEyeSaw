@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:approval:v1",
+  "title": "HideEyeSaw Approval Record",
+  "description": "Human-approval workflow record bound to an exact authorization request.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "approval_id",
+    "request_id",
+    "subject_id",
+    "requested_action",
+    "resource_id",
+    "resource_state_hash",
+    "requested_scope",
+    "reason",
+    "requested_at",
+    "expires_at",
+    "required_approver_type",
+    "approver_ids",
+    "approval_state",
+    "policy_version",
+    "created_at",
+    "updated_at",
+    "resource_type",
+    "required_approver_count",
+    "request_nonce",
+    "reuse_allowed",
+    "consumed"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "approval_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "subject_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "requested_action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "resource_state_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "requested_scope": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 64
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "requested_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "required_approver_type": {
+      "type": "string",
+      "enum": [
+        "human_user",
+        "non_ai"
+      ]
+    },
+    "approver_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 16
+    },
+    "approval_state": {
+      "type": "string",
+      "enum": [
+        "not_required",
+        "requested",
+        "pending",
+        "approved",
+        "rejected",
+        "expired",
+        "cancelled",
+        "executed",
+        "failed"
+      ]
+    },
+    "decision_timestamp": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "decision_reason": {
+      "type": "string",
+      "maxLength": 2048
+    },
+    "policy_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "resource_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "case_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "required_approver_count": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 16
+    },
+    "request_nonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "reuse_allowed": {
+      "type": "boolean"
+    },
+    "consumed": {
+      "type": "boolean"
+    }
+  }
+}

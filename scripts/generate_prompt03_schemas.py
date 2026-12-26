@@ -971,16 +971,22 @@ def build_job() -> None:
 
 
 def build_policy() -> None:
-    lifecycle = ["draft", "active", "expired", "revoked", "archived"]
+    # Additive Prompt 07 extensions keep Prompt 03 values and remaining types.
+    lifecycle = ["draft", "active", "suspended", "expired", "revoked", "archived"]
     policy_types = [
         "access",
         "evidence",
+        "case",
+        "job",
+        "device",
         "sandbox",
         "update",
         "build",
         "export",
         "retention",
+        "approval",
         "ai_permission",
+        "administrative",
     ]
     example = {
         **base_entity("policy", "draft"),
@@ -997,7 +1003,8 @@ def build_policy() -> None:
     schema = entity_schema(
         "policy",
         "HideEyeSaw Policy",
-        "Versioned authorization and control rule.",
+        "Versioned authorization and control rule. "
+        "subject/resource are selectors (Prompt 07 subject_selector/resource_selector).",
         "policy",
         lifecycle,
         [
@@ -1013,15 +1020,38 @@ def build_policy() -> None:
         ],
         {
             "policy_type": {"type": "string", "enum": policy_types},
-            "subject": {"type": "string", "minLength": 1, "maxLength": 512},
+            "subject": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Subject selector (Prompt 07 subject_selector).",
+            },
             "action": {"type": "string", "minLength": 1, "maxLength": 256},
-            "resource": {"type": "string", "minLength": 1, "maxLength": 512},
+            "resource": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "description": "Resource selector (Prompt 07 resource_selector).",
+            },
             "effect": {"type": "string", "enum": ["allow", "deny", "require_approval"]},
             "conditions": {"type": "object", "additionalProperties": True},
             "priority": {"type": "integer", "minimum": 0, "maximum": 1000000},
             "version": {"type": "string", "minLength": 1, "maxLength": 64},
             "created_by": {"type": "string", "minLength": 1, "maxLength": 256},
+            "obligations": {
+                "type": "array",
+                "description": "Optional obligations attached to allow/require_approval.",
+                "items": {"type": "object", "additionalProperties": True},
+                "maxItems": 64,
+            },
+            "approval_requirement": {
+                "type": "object",
+                "description": "Optional structured approval requirement.",
+                "additionalProperties": True,
+            },
+            "valid_from": {"$ref": f"{COMMON_REF}/timestamp"},
             "expires_at": {"$ref": f"{COMMON_REF}/timestamp"},
+            "reason": {"type": "string", "minLength": 1, "maxLength": 2048},
         },
         [example],
     )

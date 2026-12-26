@@ -67,25 +67,21 @@ fn main() -> ExitCode {
     };
 
     let result = match command {
-        VaultCommand::InitializeVault { root: cmd_root } => {
+        VaultCommand::InitializeVault {
+            root: cmd_root,
+            administrators,
+        } => {
             let enc = if fixture {
                 EncryptionConfig::synthetic_fixture_plaintext()
             } else {
                 EncryptionConfig::production_required(keys.key_reference(), keys.name())
             };
-            match Vault::initialize_vault(cmd_root, enc, keys, audit, 64 * 1024 * 1024) {
-                Ok(vault) => {
-                    let inspection = vault.inspect_vault().ok();
-                    hideeyesaw_vault::command_result(
-                        "initialize_vault",
-                        Ok(serde_json::json!({
-                            "initialized": true,
-                            "inspection": inspection,
-                        })),
-                    )
-                }
-                Err(err) => hideeyesaw_vault::command_result("initialize_vault", Err(err)),
-            }
+            let initialized = Vault::initialize_vault(cmd_root, enc, keys, audit, 64 * 1024 * 1024)
+                .and_then(|vault| {
+                    vault.authorization().bootstrap(&administrators)?;
+                    Ok(serde_json::json!({ "initialized": true }))
+                });
+            hideeyesaw_vault::command_result("initialize_vault", initialized)
         }
         other => match Vault::open(&root, keys, audit, 64 * 1024 * 1024) {
             // `--fixture-plaintext` only affects initialize; open uses persisted config.

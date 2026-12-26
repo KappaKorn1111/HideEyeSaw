@@ -1,0 +1,21 @@
+{
+  "action": "policy.activate",
+  "correlation_id": "01a2b132-6d99-7c33-8bb9-94ee48cbcf8b",
+  "decision": "allow",
+  "decision_id": "01a2b132-6d99-7c33-8bb9-94d16f748098",
+  "decision_log_hash": "3fac23ab074f4c102073ca5f07932de5c4b3fc47762d79127e1d81ac108c5388",
+  "enforcement_point": "policy_engine",
+  "evaluated_at": "2026-12-26T07:13:21.817643471Z",
+  "evaluation_duration_us": 0,
+  "matched_policy_ids": [],
+  "policy_versions": [],
+  "reason_code": "allowed",
+  "redacted_context_summary": "authorization database bootstrap",
+  "request_id": "01a2b132-6d99-7c33-8bb9-94ee48cbcf8b",
+  "requested_scope": [],
+  "resource_id": "01a2b132-6d99-7c33-8bb9-94c9b203c162",
+  "resource_type": "policy",
+  "schema_version": "1.0.0",
+  "subject_id": "bootstrap",
+  "subject_type": "system_process"
+}

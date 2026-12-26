@@ -1,0 +1,31 @@
+{
+  "approval_id": "01a2b132-6d9e-7aa1-a1fb-3cd8225ee3a0",
+  "approval_state": "maybe",
+  "approver_ids": [
+    "admin-b"
+  ],
+  "consumed": false,
+  "created_at": "2026-12-26T07:13:21.822639856Z",
+  "decision_reason": "enrolment checked",
+  "decision_timestamp": "2026-12-26T07:13:21.823381075Z",
+  "expires_at": "2026-12-26T08:13:21.822639856Z",
+  "policy_version": "01a2b132-6d99-7c33-8bb9-94fcd266e98f@1",
+  "reason": "policy 01a2b132-6d99-7c33-8bb9-94fcd266e98f requires approval",
+  "request_id": "01a2b132-6d9e-7aa1-a1fb-3c98224e8bb7",
+  "request_nonce": "01a2b132-6d9e-7aa1-a1fb-3cac67166e40",
+  "requested_action": "user.assign_scope",
+  "requested_at": "2026-12-26T07:13:21.822639856Z",
+  "requested_scope": [
+    "role:analyst",
+    "case:CASE-1"
+  ],
+  "required_approver_count": 1,
+  "required_approver_type": "human_user",
+  "resource_id": "analyst",
+  "resource_state_hash": "bf8f8f4db398f02932ea01110bf2aac92f1559dc549a957b7c5bb10810085a68",
+  "resource_type": "user",
+  "reuse_allowed": false,
+  "schema_version": "1.0.0",
+  "subject_id": "admin-a",
+  "updated_at": "2026-12-26T07:13:21.823381075Z"
+}

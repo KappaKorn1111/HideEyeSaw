@@ -17,6 +17,7 @@
 | **R-011** | False confidence from scoring misuse | Medium | Medium | Bounds checks, weight unit tests, report fact/inference separation | Scoring |
 | **R-012** | QEMU/Renode unavailable in contributor environments | Medium | High | Honest availability probe; deterministic in-process simulator for contracts | Virtual HW |
 | **R-013** | Evidence vault integrity loss, silent overwrite, or encryption downgrade | Critical | Low | CAS + transactional metadata, append-only CoC, required AEAD, fail-closed key provider, no hash auto-repair | Vault |
+| **R-014** | Authorization bypass, AI self-permission, or silent policy fallback | Critical | Medium | Deny-by-default evaluator, server-side vault/intake/job-gate enforcement, AI boundary, append-only decision logs, approval binding. Residual: callers are not authenticated; the log's hash chain has no key | Policy |
 
 ## Dependency Register
 

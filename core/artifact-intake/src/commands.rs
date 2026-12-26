@@ -2,10 +2,11 @@
 
 use crate::error::IntakeError;
 use crate::limits::IntakeLimits;
-use crate::pipeline::{intake, IntakeConfig};
+use crate::pipeline::{authorization_database, intake, IntakeConfig};
 use crate::quarantine::{QuarantineStore, ReviewAuthorization};
 use crate::types::IntakeRequest;
 use hideeyesaw_domain::AuditLog;
+use hideeyesaw_policy::{AuthorizationServices, Caller};
 use hideeyesaw_vault::MemoryKeyProvider;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,25 +55,28 @@ pub enum IntakeCommand {
     },
     /// Report every quarantined object, for operators and the console.
     ListQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace holding the quarantine and its authorization database.
+        workspace: PathBuf,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
     },
-    /// Release from quarantine (authorized).
+    /// Release from quarantine, with a second person's approval.
     ReleaseQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace holding the quarantine and its authorization database.
+        workspace: PathBuf,
         /// Quarantine id.
         quarantine_id: String,
-        /// Reviewer's authorization.
+        /// Reviewer, justification and approval.
         review: ReviewAuthorization,
     },
     /// Reject quarantined content.
     RejectQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace holding the quarantine and its authorization database.
+        workspace: PathBuf,
         /// Quarantine id.
         quarantine_id: String,
-        /// Reviewer's authorization.
+        /// Reviewer, justification and approval.
         review: ReviewAuthorization,
     },
     /// Show production default limits.
@@ -97,6 +101,10 @@ pub fn run_command(command: IntakeCommand) -> CommandResult {
             error: Some(json!({
                 "message": err.to_string(),
                 "quarantine_reason": err.quarantine_reason().map(|r| r.as_str()),
+                "approval_id": match &err {
+                    IntakeError::ApprovalRequired(id) => Some(id),
+                    _ => None,
+                },
             })),
         },
     }
@@ -115,19 +123,26 @@ fn command_name(command: &IntakeCommand) -> &'static str {
 fn dispatch(command: IntakeCommand) -> Result<Value, IntakeError> {
     match command {
         IntakeCommand::ShowLimits => to_value(&IntakeLimits::production()),
-        IntakeCommand::ListQuarantine { quarantine_root } => {
-            to_value(&open_store(&quarantine_root)?.report()?)
+        IntakeCommand::ListQuarantine { workspace, caller } => {
+            let (store, authorization) = open_workspace(&workspace)?;
+            to_value(&store.report(&authorization, caller)?)
         }
         IntakeCommand::ReleaseQuarantine {
-            quarantine_root,
+            workspace,
             quarantine_id,
             review,
-        } => to_value(&open_store(&quarantine_root)?.release(&quarantine_id, &review)?),
+        } => {
+            let (store, authorization) = open_workspace(&workspace)?;
+            to_value(&store.release(&authorization, &quarantine_id, &review)?)
+        }
         IntakeCommand::RejectQuarantine {
-            quarantine_root,
+            workspace,
             quarantine_id,
             review,
-        } => to_value(&open_store(&quarantine_root)?.reject(&quarantine_id, &review)?),
+        } => {
+            let (store, authorization) = open_workspace(&workspace)?;
+            to_value(&store.reject(&authorization, &quarantine_id, &review)?)
+        }
         IntakeCommand::IntakeArtifact {
             workspace,
             request,
@@ -166,14 +181,18 @@ fn dispatch(command: IntakeCommand) -> Result<Value, IntakeError> {
     }
 }
 
-/// Open a quarantine that already exists, so a mistyped path is an error, not an empty report.
-fn open_store(root: &Path) -> Result<QuarantineStore, IntakeError> {
+/// Open a workspace that already exists, so a mistyped path is an error, not an empty report.
+fn open_workspace(
+    workspace: &Path,
+) -> Result<(QuarantineStore, AuthorizationServices), IntakeError> {
+    let root = workspace.join("quarantine");
     if !root.join("manifests").is_dir() {
         return Err(IntakeError::Persistence(
-            "quarantine_root is not an existing quarantine".into(),
+            "workspace has no existing quarantine".into(),
         ));
     }
-    QuarantineStore::open(root)
+    let authorization = AuthorizationServices::open(authorization_database(workspace))?;
+    Ok((QuarantineStore::open(root)?, authorization))
 }
 
 fn to_value(value: &impl Serialize) -> Result<Value, IntakeError> {

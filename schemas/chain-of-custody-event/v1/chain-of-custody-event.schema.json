@@ -57,7 +57,7 @@
     },
     "actor_type": {
       "type": "string",
-      "enum": ["human", "service", "job", "system", "migration"]
+      "enum": ["human", "service", "job", "system", "migration", "ai_agent"]
     },
     "actor_id": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/nonEmptyString"

@@ -4,7 +4,7 @@ use crate::error::{clip, IntakeError};
 use crate::types::{DetectedFormat, IntakeRequest, PARSER_VERSION};
 use hideeyesaw_domain::{ArtifactKind, ArtifactSourceType, AuditLog, Sha256Hex};
 use hideeyesaw_vault::{
-    ActorType, IngestRequest, KeyProvider, TimestampQuality, UnavailableKeyProvider, Vault,
+    IngestRequest, KeyProvider, TimestampQuality, UnavailableKeyProvider, Vault, VaultError,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -54,7 +54,8 @@ pub struct AcceptedContent<'a> {
     pub format: DetectedFormat,
 }
 
-/// Store content and return the vault's artifact id.
+/// Store content and return the vault's artifact id. The vault authorizes the actor against
+/// its own subjects and policies.
 ///
 /// # Errors
 /// Returns vault-mapped intake errors.
@@ -89,13 +90,18 @@ pub fn store_in_vault(
         acquisition_tool: "hideeyesaw-intake".into(),
         acquisition_tool_version: PARSER_VERSION.to_string(),
         acquisition_host_reference: "local".into(),
-        actor_id: request.authorization.actor_id.clone(),
-        actor_type: ActorType::Service,
+        caller: request.authorization.caller(),
         notes: request.notes.clone(),
         labels: Default::default(),
     };
     vault
         .ingest_artifact(&ingest, content.bytes)
         .map(|result| result.artifact.id.to_string())
-        .map_err(|err| vault_error(err.to_string()))
+        .map_err(|err| match err {
+            VaultError::PolicyDenied(message) => {
+                IntakeError::Unauthorized(format!("vault: {message}"))
+            }
+            VaultError::ApprovalRequired(id) => IntakeError::ApprovalRequired(id),
+            other => vault_error(other.to_string()),
+        })
 }

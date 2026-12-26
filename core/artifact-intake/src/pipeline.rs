@@ -25,9 +25,13 @@ use crate::types::{
     ValidationStatus,
 };
 use crate::vault_bridge::{open_vault, store_in_vault, AcceptedContent};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{AuditEvent, AuditLog, AuditOutcome};
-use hideeyesaw_vault::{ChainEventType, KeyProvider, Vault};
+use hideeyesaw_policy::{
+    content_scope, Action, AuthorizationServices, EnforcementPoint, ResourceAttributes,
+    ResourceType,
+};
+use hideeyesaw_vault::{redact_source_reference, ActorType, ChainEventType, KeyProvider, Vault};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -59,16 +63,23 @@ pub struct IntakeConfig {
     pub vault_keys: Option<Arc<dyn KeyProvider>>,
     /// Optional CSV delimiter override.
     pub csv_delimiter: Option<u8>,
+    /// Subjects, policies, approvals and decision log of this workspace.
+    pub authorization: AuthorizationServices,
 }
 
 impl IntakeConfig {
     /// Build config with production limits under a workspace root.
     ///
+    /// Every intake is refused until the workspace's authorization database is bootstrapped.
+    ///
     /// # Errors
     /// Returns persistence errors when directories cannot be created.
     pub fn under_workspace(workspace: impl Into<PathBuf>) -> Result<Self, IntakeError> {
         let workspace = workspace.into();
+        fs::create_dir_all(&workspace)
+            .map_err(|err| IntakeError::Persistence(format!("workspace: {err}")))?;
         let config = Self {
+            authorization: AuthorizationServices::open(authorization_database(&workspace))?,
             limits: IntakeLimits::production(),
             quarantine_root: workspace.join("quarantine"),
             temp_root: workspace.join("temporary"),
@@ -102,6 +113,12 @@ impl IntakeConfig {
     pub fn manifest_path(&self, manifest_id: &str) -> PathBuf {
         self.manifest_root.join(format!("{manifest_id}.json"))
     }
+}
+
+/// Path of a workspace's authorization database.
+#[must_use]
+pub fn authorization_database(workspace: &Path) -> PathBuf {
+    workspace.join("authorization.db")
 }
 
 /// Outcome bundle from a full intake run.
@@ -167,6 +184,7 @@ struct Job<'a> {
     audit: &'a AuditLog,
     id: String,
     actor: String,
+    actor_type: ActorType,
     lifecycle: IntakeLifecycle,
     guard: ResourceGuard,
     chain: CustodyChain,
@@ -190,11 +208,17 @@ impl<'a> Job<'a> {
             "" => "unidentified".to_string(),
             actor => clip(actor),
         };
+        // An actor who is not registered is refused; the intake service records the attempt.
+        let actor_type = config
+            .authorization
+            .subject(&request.authorization.actor_id)
+            .map_or(ActorType::Service, |subject| subject.subject_type.into());
         let mut job = Self {
             request,
             config,
             audit,
             actor,
+            actor_type,
             lifecycle: IntakeLifecycle::new(),
             guard: ResourceGuard::start(&config.limits),
             chain: CustodyChain::create(config.chain_path(&id))?,
@@ -245,7 +269,7 @@ impl<'a> Job<'a> {
             details.metadata.insert("reason".into(), reason.into());
         }
         self.chain
-            .append(event_type, &self.actor, action, details)
+            .append(event_type, (self.actor_type, &self.actor), action, details)
             .map(|_| ())
     }
 
@@ -303,6 +327,7 @@ impl<'a> Job<'a> {
     fn run(&mut self) -> Result<IntakeBundle, IntakeError> {
         self.advance(IntakeState::Preflight)?;
         self.check_request()?;
+        self.authorize()?;
         let slot = JobSlot::acquire(
             &self.config.temp_root,
             self.config.limits.max_concurrent_intake_jobs,
@@ -369,6 +394,32 @@ impl<'a> Job<'a> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Check that the actor may add evidence to the declared case. Nothing has been read from
+    /// the source yet, and nothing will be if this fails.
+    fn authorize(&self) -> Result<(), IntakeError> {
+        let scope = &self.request.authorization;
+        let action = Action::EvidenceIngest;
+        let resource = ResourceAttributes::new(
+            ResourceType::Evidence,
+            redact_source_reference(&self.request.source_reference),
+            IntakeState::Received.as_str(),
+            DateTime::UNIX_EPOCH,
+        )
+        .in_case(&scope.case_id);
+        // An approval covers this exact request, except for the approval id it carries.
+        let mut described = self.request.clone();
+        described.authorization.approval_id = None;
+        self.config.authorization.authorize(
+            &scope.caller(),
+            action,
+            resource,
+            &[content_scope(&json!(described))?],
+            action.as_str(),
+            EnforcementPoint::Intake,
+        )?;
         Ok(())
     }
 
@@ -794,7 +845,7 @@ impl<'a> Job<'a> {
             .store_pending(&QuarantineRequest {
                 intake_request_id: &self.id,
                 case_id: &self.request.authorization.case_id,
-                actor_id: &self.actor,
+                actor: (self.actor_type, &self.actor),
                 source_reference: reference,
                 detected_type: content.format.media_type(),
                 reason,
@@ -850,6 +901,9 @@ impl<'a> Job<'a> {
         let meta = &mut manifest.format_metadata;
         if let Some(rule) = &rule {
             meta.insert("triggered_limit".into(), rule.clone().into());
+        }
+        if let IntakeError::ApprovalRequired(id) = err {
+            meta.insert("approval_id".into(), id.clone().into());
         }
         if let Some(id) = &self.stored_artifact {
             meta.insert("stored_artifact_id".into(), id.clone().into());

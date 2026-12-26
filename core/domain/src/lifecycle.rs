@@ -120,7 +120,8 @@ const JOB: &[(&str, &[&str])] = &[
 ];
 const POLICY: &[(&str, &[&str])] = &[
     ("draft", &["active"]),
-    ("active", &["expired", "revoked"]),
+    ("active", &["suspended", "expired", "revoked"]),
+    ("suspended", &["active", "revoked"]),
     ("expired", &["archived"]),
     ("revoked", &["archived"]),
     ("archived", &[]),

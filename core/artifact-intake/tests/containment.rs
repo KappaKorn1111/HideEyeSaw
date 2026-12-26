@@ -4,17 +4,19 @@ mod support;
 
 use hideeyesaw_artifact_intake::custody::read_chain;
 use hideeyesaw_artifact_intake::{
-    IntakeState, ManifestChildEntry, QuarantineReason as Reason, QuarantineStatus, QuarantineStore,
-    ReviewAuthorization, ReviewStatus, SourceType, ValidationStatus,
+    IntakeError, IntakeState, ManifestChildEntry, QuarantineReason as Reason, QuarantineRecord,
+    QuarantineStatus, QuarantineStore, ReviewAuthorization, ReviewStatus, SourceType,
+    ValidationStatus,
 };
 use hideeyesaw_domain::{AuditLog, EntityId};
+use hideeyesaw_policy::SubjectType;
 use hideeyesaw_vault::{ChainEventType, EncryptionConfig, KeyMaterial, MemoryKeyProvider, Vault};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use support::{Lab, MARKER};
+use support::{enroll, staff, Lab, AT, MARKER};
 
 fn child<'a>(children: &'a [ManifestChildEntry], path: &str) -> &'a ManifestChildEntry {
     children
@@ -135,7 +137,7 @@ fn directory_children_are_stored_or_refused_one_by_one() {
     for path in ["b.json", "a/z.csv"] {
         let entry = child(children, path);
         let id = EntityId::parse(entry.artifact_id.as_deref().unwrap()).unwrap();
-        let stored = lab.vault().retrieve_artifact(id, "t").unwrap();
+        let stored = lab.vault().retrieve_artifact(id, "analyst-test").unwrap();
         assert_eq!(stored, fs::read(lab.root.join(path)).unwrap());
         let manifest = lab
             .cfg
@@ -311,7 +313,7 @@ fn encrypted_vault_needs_its_own_key_and_round_trips() {
     };
     let (keys, wrong) = (key_file("right"), key_file("wrong"));
     let reference = hideeyesaw_vault::KeyProvider::key_reference(&*keys).to_string();
-    Vault::initialize_vault(
+    let vault = Vault::initialize_vault(
         &vault_root,
         EncryptionConfig::production_required(reference, "memory"),
         keys.clone(),
@@ -319,6 +321,8 @@ fn encrypted_vault_needs_its_own_key_and_round_trips() {
         1 << 20,
     )
     .unwrap();
+    staff(vault.authorization());
+    drop(vault);
     lab.cfg.vault_root = Some(vault_root.clone());
     let body = format!("{{\"a\":\"{MARKER}\"}}");
     let path = lab.write("a.json", &body);
@@ -339,8 +343,11 @@ fn encrypted_vault_needs_its_own_key_and_round_trips() {
 
     let id = EntityId::parse(bundle.result.artifact_id.as_deref().unwrap()).unwrap();
     let mut vault = Vault::open(&vault_root, keys, AuditLog::new(), 1 << 20).unwrap();
-    assert_eq!(vault.retrieve_artifact(id, "t").unwrap(), body.as_bytes());
-    assert_eq!(vault.list_artifacts().unwrap().len(), 1);
+    assert_eq!(
+        vault.retrieve_artifact(id, "analyst-test").unwrap(),
+        body.as_bytes()
+    );
+    assert_eq!(vault.list_artifacts("analyst-test").unwrap().len(), 1);
 }
 
 // -------------------- Quarantine review --------------------
@@ -349,31 +356,50 @@ fn review(case_id: &str) -> ReviewAuthorization {
     ReviewAuthorization {
         case_id: case_id.into(),
         actor_id: "reviewer".into(),
+        approval_id: None,
         justification: "authorized review".into(),
     }
 }
 
 fn quarantined(lab: &Lab) -> (QuarantineStore, String) {
+    let auth = &lab.cfg.authorization;
+    for (id, role) in [("reviewer", "custodian"), ("approver", "reviewer")] {
+        enroll(auth, id, SubjectType::HumanUser, role, "CASE-TEST");
+    }
     let bundle = lab.file("a.json", format!("{{\"{MARKER}"));
     let store = QuarantineStore::open(&lab.cfg.quarantine_root).unwrap();
     (store, bundle.result.quarantine_id.unwrap())
+}
+
+/// Release with a second person's approval.
+fn release(lab: &Lab, store: &QuarantineStore, id: &str) -> Result<QuarantineRecord, IntakeError> {
+    let auth = &lab.cfg.authorization;
+    let mut review = review("CASE-TEST");
+    let Err(IntakeError::ApprovalRequired(approval)) = store.release(auth, id, &review) else {
+        panic!("release must need approval");
+    };
+    auth.approve(&"approver".into(), &approval, "checked", AT)
+        .unwrap();
+    review.approval_id = Some(approval);
+    store.release(auth, id, &review)
 }
 
 #[test]
 fn review_needs_authorization_and_is_final() {
     let lab = Lab::new();
     let (store, id) = quarantined(&lab);
-    assert!(store.release(&id, &review("OTHER-CASE")).is_err());
+    let auth = &lab.cfg.authorization;
+    assert!(store.release(auth, &id, &review("OTHER-CASE")).is_err());
     let mut unjustified = review("CASE-TEST");
     unjustified.justification = " ".into();
-    assert!(store.release(&id, &unjustified).is_err());
+    assert!(store.release(auth, &id, &unjustified).is_err());
     let mut anonymous = review("CASE-TEST");
     anonymous.actor_id = String::new();
-    assert!(store.reject(&id, &anonymous).is_err());
-    let untouched = store.load_record(&id).unwrap();
-    assert_eq!(untouched.review_status, ReviewStatus::Pending);
+    assert!(store.reject(auth, &id, &anonymous).is_err());
+    let untouched = store.report(auth, "reviewer").unwrap();
+    assert_eq!(untouched.records[0].review_status, ReviewStatus::Pending);
 
-    let released = store.release(&id, &review("CASE-TEST")).unwrap();
+    let released = release(&lab, &store, &id).unwrap();
     assert_eq!(released.review_status, ReviewStatus::AcceptedAfterReview);
     assert_eq!(released.reviewed_by.as_deref(), Some("reviewer"));
     assert!(lab
@@ -383,9 +409,9 @@ fn review_needs_authorization_and_is_final() {
         .is_file());
 
     // Repeating the decision changes nothing; reversing it is refused.
-    let again = store.release(&id, &review("CASE-TEST")).unwrap();
+    let again = store.release(auth, &id, &review("CASE-TEST")).unwrap();
     assert_eq!(again.audit_event_id, released.audit_event_id);
-    assert!(store.reject(&id, &review("CASE-TEST")).is_err());
+    assert!(store.reject(auth, &id, &review("CASE-TEST")).is_err());
     let events: Vec<_> = read_chain(&store.chain_path(&id))
         .unwrap()
         .into_iter()
@@ -403,7 +429,8 @@ fn review_needs_authorization_and_is_final() {
 fn rejection_keeps_content_record_and_chain() {
     let lab = Lab::new();
     let (store, id) = quarantined(&lab);
-    let rejected = store.reject(&id, &review("CASE-TEST")).unwrap();
+    let auth = &lab.cfg.authorization;
+    let rejected = store.reject(auth, &id, &review("CASE-TEST")).unwrap();
     assert_eq!(rejected.review_status, ReviewStatus::Rejected);
     let path = lab
         .cfg
@@ -412,7 +439,7 @@ fn rejection_keeps_content_record_and_chain() {
     assert!(path.starts_with(lab.cfg.quarantine_root.join("rejected")));
     assert!(path.is_file());
     assert_eq!(read_chain(&store.chain_path(&id)).unwrap().len(), 2);
-    let report = store.report().unwrap();
+    let report = store.report(auth, "reviewer").unwrap();
     assert_eq!((report.pending_count, report.rejected_count), (0, 1));
     assert_eq!(report.records[0].quarantine_reason, Reason::MalformedJson);
 }
@@ -424,21 +451,21 @@ fn tampered_quarantine_is_detected() {
     let content = lab.cfg.quarantine_root.join(format!("pending/{id}.bin"));
     let original = fs::read(&content).unwrap();
     fs::write(&content, "{}").unwrap();
-    let err = store.release(&id, &review("CASE-TEST")).unwrap_err();
+    let err = release(&lab, &store, &id).unwrap_err();
     assert_eq!(err.quarantine_reason(), Some(Reason::IntegrityFailure));
 
     fs::write(&content, original).unwrap();
     let chain = store.chain_path(&id);
     let text = fs::read_to_string(&chain).unwrap();
     fs::write(&chain, text.replace("analyst-test", "someone-else")).unwrap();
-    assert!(store.release(&id, &review("CASE-TEST")).is_err());
+    assert!(release(&lab, &store, &id).is_err());
 
     fs::write(
         lab.cfg.quarantine_root.join(format!("manifests/{id}.json")),
         "{",
     )
     .unwrap();
-    assert!(store.report().is_err());
+    assert!(store.report(&lab.cfg.authorization, "reviewer").is_err());
 }
 
 #[test]
@@ -451,8 +478,16 @@ fn quarantine_ids_cannot_be_paths() {
         "/etc/passwd",
         "019B3F1D-0000-7000-8000-000000000000",
     ] {
-        assert!(store.load_record(id).is_err());
-        assert!(store.release(id, &review("CASE-TEST")).is_err());
+        let auth = &lab.cfg.authorization;
+        for result in [
+            store.release(auth, id, &review("CASE-TEST")),
+            store.reject(auth, id, &review("CASE-TEST")),
+        ] {
+            assert!(
+                matches!(result, Err(IntakeError::UnsafePath(_))),
+                "{id:?}: {result:?}"
+            );
+        }
     }
 }
 

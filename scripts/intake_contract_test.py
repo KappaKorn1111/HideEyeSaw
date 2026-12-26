@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Run the HideEyeSaw intake CLI end to end and validate everything it writes.
 
-Uses an encrypted vault with a throwaway key and generated inputs. Every result, manifest,
+Uses an encrypted vault with a throwaway key, generated inputs, and people enrolled through the
+policy CLI. Every result, manifest,
 quarantine report, and custody event must satisfy the published schemas.
 """
 
@@ -14,12 +15,14 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 from jsonschema import FormatChecker
 from schema_registry import ROOT, build_registry, validator_for_schema
 
 BIN = ROOT / "target" / "debug"
+ADMINS = ["admin-a", "admin-b"]
 REGISTRY = build_registry()
 
 
@@ -45,6 +48,29 @@ def expect(name: str, actual: object, wanted: object) -> None:
     print(f"+ ok {name}")
 
 
+def policy(database: Path, command: dict) -> dict:
+    return cli("hideeyesaw-policy", command, str(database))
+
+
+def with_approval(database: Path, approver: str, run: Callable[[dict], dict]) -> dict:
+    """Run a command that must need approval, have someone else approve it, and run it again."""
+    refused = run({})
+    approval = (refused["error"] or {}).get("approval_id")
+    expect("refused until approved", (refused["ok"], bool(approval)), (False, True))
+    decide = {"command": "approve", "actor_id": approver, "decide_id": approval, "reason": "contract test"}
+    expect("approval", policy(database, decide)["ok"], True)
+    return run({"approval_id": approval})
+
+
+def enroll(database: Path, subject: str, role: str) -> None:
+    register = {"command": "register_subject", "subject_id": subject, "subject_type": "human_user"}
+    expect(f"register {subject}", policy(database, {**register, "actor_id": ADMINS[0]})["ok"], True)
+    grant = {"command": "grant_scope", "actor_id": ADMINS[0], "subject_id": subject}
+    grant |= {"roles": [role], "cases": ["CASE-1"]}
+    done = with_approval(database, ADMINS[1], lambda held: policy(database, {**grant, **held}))
+    expect(f"{subject} is {role}", done["ok"], True)
+
+
 def zipped() -> bytes:
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
@@ -55,7 +81,8 @@ def zipped() -> bytes:
 def main() -> int:
     print("+ intake-contract: CLI output against schemas")
     subprocess.run(
-        ["cargo", "build", "--quiet", "-p", "hideeyesaw-artifact-intake", "-p", "hideeyesaw-vault"],
+        ["cargo", "build", "--quiet"]
+        + ["-p", "hideeyesaw-artifact-intake", "-p", "hideeyesaw-vault", "-p", "hideeyesaw-policy"],
         cwd=ROOT,
         check=True,
     )
@@ -72,7 +99,13 @@ def main() -> int:
             expect(f"vault {command['command']}", output["ok"], True)
             return output["result"]
 
-        vault_cli({"command": "initialize_vault", "root": str(vault)})
+        vault_cli({"command": "initialize_vault", "root": str(vault), "administrators": ADMINS})
+        workspace.mkdir()
+        vault_people, people = vault / "metadata" / "authorization.db", workspace / "authorization.db"
+        expect("bootstrap", policy(people, {"command": "bootstrap", "administrators": ADMINS})["ok"], True)
+        enroll(vault_people, "tester", "analyst")
+        for subject, role in (("tester", "analyst"), ("custodian", "custodian"), ("reviewer", "reviewer")):
+            enroll(people, subject, role)
 
         def intake(path: Path | str, kind: str = "file", limits: dict | None = None, **changes: object) -> dict:
             request = {
@@ -123,30 +156,52 @@ def main() -> int:
         expect("outside root", intake("/etc/hostname")["quarantine_reason"], "path_traversal")
         no_case = {"case_id": "", "actor_id": "", "authorized_root": None}
         expect("no authorization", intake("a.json", authorization=no_case)["lifecycle_state"], "rejected")
+        for scope in (("stranger", "CASE-1"), ("tester", "CASE-2")):
+            other = dict(zip(("actor_id", "case_id"), scope), authorized_root=str(source))
+            refused = intake(source / "bad.json", authorization=other)
+            state = (refused["lifecycle_state"], refused["quarantine_reason"], refused.get("sha256"))
+            expect(f"unauthorized {scope}", state, ("rejected", "unauthorized_source", None))
         for field in ("source_reference", "declared_filename", "collection_method", "notes"):
             state = intake("a.json", **{field: "x" * 5_000})["lifecycle_state"]
             expect(f"oversized {field}", state, "rejected")
         (source / "link").symlink_to("/etc/hostname")
         expect("directory", intake(source, "directory")["lifecycle_state"], "accepted")
 
-        for artifact in vault_cli({"command": "list_artifacts"}):
+        for artifact in vault_cli({"command": "list_artifacts", "actor_id": "tester"}):
             validate("artifact", artifact)
-        vault_cli({"command": "validate_vault"})
+        vault_cli({"command": "validate_vault", "actor_id": ADMINS[0]})
 
-        store = {"quarantine_root": str(workspace / "quarantine")}
-        review = {"case_id": "CASE-1", "actor_id": "reviewer", "justification": "checked"}
-        for command, item in (("release_quarantine", bad), ("reject_quarantine", limited)):
-            done = cli(
-                "hideeyesaw-intake",
-                {"command": command, "quarantine_id": item["quarantine_id"], "review": review, **store},
-            )
-            expect(command, done["ok"], True)
-        report = cli("hideeyesaw-intake", {"command": "list_quarantine", **store})["result"]
+        store = {"workspace": str(workspace)}
+        review = {"case_id": "CASE-1", "actor_id": "custodian", "justification": "checked"}
+
+        def decide(command: str, item: dict, held: dict) -> dict:
+            decision = {"command": command, "quarantine_id": item["quarantine_id"], **store}
+            return cli("hideeyesaw-intake", {**decision, "review": {**review, **held}})
+
+        released = with_approval(people, "reviewer", lambda held: decide("release_quarantine", bad, held))
+        expect("release_quarantine", released["ok"], True)
+        expect("reject_quarantine", decide("reject_quarantine", limited, {})["ok"], True)
+        listing = {"command": "list_quarantine", "actor_id": "custodian"}
+        report = cli("hideeyesaw-intake", {**listing, **store})["result"]
         validate("intake-quarantine-report", report)
         counts = [report[f"{key}_count"] for key in ("pending", "accepted_after_review", "rejected")]
         expect("report counts", counts, [1, 1, 1])
-        missing = cli("hideeyesaw-intake", {"command": "list_quarantine", "quarantine_root": str(base / "no")})
+        missing = cli("hideeyesaw-intake", {**listing, "workspace": str(base / "no")})
         expect("missing quarantine is an error", missing["ok"], False)
+        expect("nothing is created for it", (base / "no").exists(), False)
+        hidden = cli("hideeyesaw-intake", {**listing, **store, "actor_id": "tester"})
+        expect("quarantine needs a custodian", hidden["ok"], False)
+
+        # Separate processes made these decisions, so they come from the database file.
+        log = {"actor_id": ADMINS[0]}
+        for database in (people, vault_people):
+            checked = policy(database, {"command": "validate_decision_log", **log})
+            expect("decision log chain", checked["ok"], True)
+            query = {"command": "query_decisions", "action": "evidence.ingest", "limit": 1000, **log}
+            records = policy(database, query)["result"]
+            for record in records:
+                validate("policy-decision-log", record)
+            expect("decisions logged", bool(records), True)
 
         manifests = list((workspace / "manifests").glob("*.json"))
         for path in manifests:

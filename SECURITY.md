@@ -51,7 +51,7 @@ See `docs/security/fortress-gates.md` for:
 - **10 rejection rules** for PRs/features/dependencies/workflows/AI changes
 - **9 release-blocking gates**
 
-Runtime evaluation is implemented in `core/policy`.
+Runtime Fortress evaluation and deny-by-default ABAC authorization are implemented in `core/policy` (see `docs/policy/` and ADR 0010). AI self-permission attempts fail closed and are decision-logged. The engine trusts its host process to identify the caller, and its decision log detects edits but not a full rebuild by someone who can write to the file; see `docs/policy/authorization.md` and `docs/policy/decision-logs.md`.
 
 ## Vulnerability Reporting
 

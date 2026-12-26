@@ -64,7 +64,7 @@ impl CustodyChain {
     pub fn append(
         &mut self,
         event_type: ChainEventType,
-        actor_id: &str,
+        (actor_type, actor_id): (ActorType, &str),
         reason: &str,
         details: CustodyDetails,
     ) -> Result<String, IntakeError> {
@@ -73,7 +73,7 @@ impl CustodyChain {
             event_type,
             None,
             None,
-            ActorType::Service,
+            actor_type,
             actor_id,
             chrono::Utc::now(),
             reason,

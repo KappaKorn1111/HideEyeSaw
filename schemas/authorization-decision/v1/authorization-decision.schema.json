@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:authorization-decision:v1",
+  "title": "HideEyeSaw Authorization Decision",
+  "description": "Structured authorization decision returned by the HideEyeSaw policy evaluator.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "decision_id",
+    "request_id",
+    "effect",
+    "reason_code",
+    "matched_policy_ids",
+    "policy_versions",
+    "obligations",
+    "approval_required",
+    "decision_timestamp",
+    "evaluation_duration_us",
+    "redacted_context_summary",
+    "security_audit_event"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "decision_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "pending_approval",
+        "error_denied"
+      ]
+    },
+    "reason_code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "matched_policy_ids": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 256
+    },
+    "policy_versions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 256
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      },
+      "maxItems": 64
+    },
+    "approval_required": {
+      "type": "boolean"
+    },
+    "approval_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "decision_timestamp": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "evaluation_duration_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "redacted_context_summary": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "failure_code": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "security_audit_event": {
+      "type": "boolean"
+    }
+  }
+}

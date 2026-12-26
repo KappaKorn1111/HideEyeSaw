@@ -300,6 +300,7 @@ str_enum!(
     "Policy lifecycle states.",
     Draft => "draft",
     Active => "active",
+    Suspended => "suspended",
     Expired => "expired",
     Revoked => "revoked",
     Archived => "archived",
@@ -309,12 +310,17 @@ str_enum!(
     "Policy kinds.",
     Access => "access",
     Evidence => "evidence",
+    Case => "case",
+    Job => "job",
+    Device => "device",
     Sandbox => "sandbox",
     Update => "update",
     Build => "build",
     Export => "export",
     Retention => "retention",
+    Approval => "approval",
     AiPermission => "ai_permission",
+    Administrative => "administrative",
 );
 str_enum!(
     PolicyEffect,
@@ -1086,10 +1092,17 @@ impl Job {
 }
 
 /// Policy entity.
+///
+/// Prompt 07 authorization fields map onto this SSOT as follows:
+/// - `policy_id` → [`Policy::id`]
+/// - `subject_selector` → [`Policy::subject`]
+/// - `resource_selector` → [`Policy::resource`]
+/// - `obligations`, `approval_requirement`, `valid_from`, and `reason` are
+///   optional additive fields (also readable from `conditions` for legacy rows).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    /// Stable identifier.
+    /// Stable identifier (`policy_id`).
     pub id: EntityId,
     /// Entity type discriminator (`policy`).
     pub entity_type: String,
@@ -1107,11 +1120,11 @@ pub struct Policy {
     pub metadata: Metadata,
     /// Policy type.
     pub policy_type: PolicyKind,
-    /// Subject.
+    /// Subject selector (`subject_selector`).
     pub subject: String,
     /// Action.
     pub action: String,
-    /// Resource.
+    /// Resource selector (`resource_selector`).
     pub resource: String,
     /// Effect.
     pub effect: PolicyEffect,
@@ -1123,9 +1136,21 @@ pub struct Policy {
     pub version: String,
     /// Creating actor.
     pub created_by: String,
+    /// Optional obligations attached to an allow / require_approval decision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obligations: Vec<Value>,
+    /// Optional structured approval requirement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_requirement: Option<Value>,
+    /// Optional validity start timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_from: Option<DateTime<Utc>>,
     /// Optional expiry timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<DateTime<Utc>>,
+    /// Optional human-readable policy reason / intent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 impl Policy {
