@@ -6,6 +6,14 @@ use std::io::{self, Read};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    // The default hook prints the panic message, which could quote evidence content.
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!(
+            "internal error at {}",
+            info.location()
+                .map_or_else(String::new, ToString::to_string)
+        );
+    }));
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!("usage: hideeyesaw-intake <command-json-file|->");

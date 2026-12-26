@@ -1,345 +1,277 @@
-//! Safe directory intake — race-resistant, no symlink follow, deterministic order.
+//! Directory enumeration: no symlink following, deterministic order, limits first.
+//!
+//! The tree is enumerated and checked against its limits before any content is read, so a
+//! tree that breaks a limit never has children stored. Each file is then reopened from the
+//! authorized root and must still match the identity seen here.
 
+use super::ParseContext;
 use crate::error::{IntakeError, QuarantineReason};
-use crate::formats::{ParseContext, ParseOutcome};
-use crate::hash::sha256_reader;
-use crate::manifest::{IntakeManifest, ManifestBuilder, ManifestChildEntry};
-use crate::path_safety::{
-    ensure_under_root, is_ignored_temporary, object_kind, open_regular_nofollow, FsObjectKind,
-};
-use crate::types::{QuarantineStatus, ValidationStatus};
-use serde_json::{json, Map, Value};
-use std::fs;
+use crate::path_safety::is_ignored_temporary;
+use crate::source::{AuthorizedRoot, FsObjectKind, Identity};
 use std::path::{Path, PathBuf};
 
-/// Walk an authorized directory tree without following symlinks.
-///
-/// Uses nofollow opens and revalidation to resist TOCTOU substitution.
-/// Paths are sorted for deterministic manifests.
+/// One object found under the requested directory.
+#[derive(Debug)]
+pub struct TreeEntry {
+    /// Path from the authorized root, for reopening.
+    pub root_relative: PathBuf,
+    /// Path from the requested directory, with `/` separators.
+    pub relative: String,
+    /// Identity at enumeration; `None` when it could not be inspected.
+    pub identity: Option<Identity>,
+    /// Why the object is not accepted, when it is not.
+    pub refusal: Option<IntakeError>,
+    /// Documented ignore rule that matched.
+    pub ignored: Option<&'static str>,
+}
+
+/// Enumerate a directory tree under its limits, sorted by relative path.
 ///
 /// # Errors
-/// Returns quarantine/reject errors for escapes, limits, special files, etc.
-pub fn parse_directory(
-    authorized_root: &Path,
-    manifest: IntakeManifest,
+/// Returns errors that apply to the whole tree. Problems with a single object are recorded
+/// on its entry.
+pub fn enumerate(
+    root: &AuthorizedRoot,
+    start: &Path,
     ctx: &ParseContext<'_>,
-) -> Result<ParseOutcome, IntakeError> {
-    let mut warnings = Vec::new();
-    let root_canon = fs::canonicalize(authorized_root).map_err(|err| {
-        IntakeError::Unauthorized(format!("authorized root not resolvable: {err}"))
-    })?;
-    ensure_under_root(&root_canon, &root_canon)?;
+) -> Result<Vec<TreeEntry>, IntakeError> {
+    let identity = root.identity(start)?;
+    match identity.kind {
+        FsObjectKind::Dir => {}
+        FsObjectKind::Symlink => {
+            return Err(IntakeError::quarantine(
+                QuarantineReason::UnsafeSymlink,
+                root.describe_symlink(start),
+            ))
+        }
+        _ => {
+            return Err(IntakeError::Malformed(
+                "source_type directory requires a directory".into(),
+            ))
+        }
+    }
+    let mut walk = Walk {
+        root,
+        ctx,
+        entries: Vec::new(),
+        files: 0,
+        bytes: 0,
+    };
+    walk.visit(start, "", 0)?;
+    let mut entries = walk.entries;
+    entries.sort_by(|a, b| a.relative.cmp(&b.relative));
+    Ok(entries)
+}
 
-    let kind = object_kind(&root_canon)?;
-    if kind != FsObjectKind::Dir {
-        return Err(IntakeError::quarantine(
-            QuarantineReason::SpecialFile,
-            "authorized root is not a directory",
-        ));
+struct Walk<'a> {
+    root: &'a AuthorizedRoot,
+    ctx: &'a ParseContext<'a>,
+    entries: Vec<TreeEntry>,
+    files: u32,
+    bytes: u64,
+}
+
+impl Walk<'_> {
+    fn visit(&mut self, dir: &Path, prefix: &str, depth: u32) -> Result<(), IntakeError> {
+        let limits = self.ctx.limits;
+        if depth > limits.max_directory_recursion_depth {
+            return Err(limit(
+                QuarantineReason::RecursionLimitExceeded,
+                "max_directory_recursion_depth",
+            ));
+        }
+        for name in self.root.list(dir, limits.max_manifest_entry_count)? {
+            self.ctx.guard.check_time()?;
+            let text = name.to_string_lossy();
+            let relative = format!("{prefix}{text}");
+            let root_relative = dir.join(&name);
+            let mut entry = TreeEntry {
+                identity: None,
+                refusal: None,
+                ignored: None,
+                root_relative,
+                relative,
+            };
+            match self.root.identity(&entry.root_relative) {
+                Ok(identity) => entry.identity = Some(identity),
+                Err(err) => entry.refusal = Some(err),
+            }
+            let kind = entry.identity.map(|identity| identity.kind);
+            if entry.refusal.is_none() {
+                entry.refusal = self.refuse(&entry, name.to_str());
+            }
+            if entry.refusal.is_none() && kind == Some(FsObjectKind::File) {
+                entry.ignored = is_ignored_temporary(&text);
+            }
+            if entry.refusal.is_none() && entry.ignored.is_none() {
+                match (kind, entry.identity) {
+                    (Some(FsObjectKind::File), Some(identity)) => self.count_file(identity.size)?,
+                    (Some(FsObjectKind::Dir), _) => {
+                        let prefix = format!("{}/", entry.relative);
+                        match self.visit(&entry.root_relative, &prefix, depth + 1) {
+                            Err(err) if is_unreadable(&err) => entry.refusal = Some(err),
+                            other => other?,
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.ctx
+                .guard
+                .charge_memory(256 + 2 * entry.relative.len() as u64)?;
+            self.entries.push(entry);
+            if self.entries.len() > limits.max_manifest_entry_count as usize {
+                return Err(limit(
+                    QuarantineReason::EntryLimitExceeded,
+                    "max_manifest_entry_count",
+                ));
+            }
+        }
+        Ok(())
     }
 
-    let mut entries: Vec<DirEntry> = Vec::new();
-    let mut ignored: Vec<(String, String)> = Vec::new();
-    walk(
-        &root_canon,
-        &root_canon,
-        Path::new(""),
-        0,
-        ctx,
-        &mut entries,
-        &mut ignored,
-    )?;
+    fn refuse(&self, entry: &TreeEntry, name: Option<&str>) -> Option<IntakeError> {
+        let Some(name) = name else {
+            return Some(IntakeError::quarantine(
+                QuarantineReason::InvalidEncoding,
+                "file name is not valid UTF-8",
+            ));
+        };
+        // Written with `/` separators, such a name would claim a different location.
+        if name.contains('\\') {
+            return Some(IntakeError::quarantine(
+                QuarantineReason::PathTraversal,
+                "file name contains a path separator",
+            ));
+        }
+        match entry.identity?.kind {
+            FsObjectKind::Symlink => Some(IntakeError::quarantine(
+                QuarantineReason::UnsafeSymlink,
+                self.root.describe_symlink(&entry.root_relative),
+            )),
+            FsObjectKind::Special => Some(IntakeError::quarantine(
+                QuarantineReason::SpecialFile,
+                "device or special file rejected",
+            )),
+            FsObjectKind::File | FsObjectKind::Dir => None,
+        }
+    }
 
-    // Deterministic lexical order by normalized relative path.
-    entries.sort_by(|a, b| a.rel.cmp(&b.rel));
-
-    let mut builder = ManifestBuilder::new(manifest, ctx.limits.max_manifest_entry_count);
-    let mut total_size = 0_u64;
-    let mut records: Vec<Map<String, Value>> = Vec::new();
-
-    for entry in &entries {
-        total_size = total_size.checked_add(entry.size).ok_or_else(|| {
-            IntakeError::quarantine(
+    fn count_file(&mut self, size: u64) -> Result<(), IntakeError> {
+        self.files += 1;
+        if self.files > self.ctx.limits.max_directory_file_count {
+            return Err(limit(
+                QuarantineReason::EntryLimitExceeded,
+                "max_directory_file_count",
+            ));
+        }
+        self.bytes = self.bytes.saturating_add(size);
+        if self.bytes > self.ctx.limits.max_total_intake_size_bytes {
+            return Err(limit(
                 QuarantineReason::SizeLimitExceeded,
-                "directory total size overflow",
-            )
-        })?;
-        if total_size > ctx.limits.max_total_intake_size_bytes {
-            return Err(IntakeError::quarantine_rule(
-                QuarantineReason::SizeLimitExceeded,
-                "directory total size exceeds max_total_intake_size_bytes",
                 "max_total_intake_size_bytes",
             ));
         }
+        Ok(())
+    }
+}
 
-        let mut child_warnings = Vec::new();
-        let (sha, measured) = if entry.kind == FsObjectKind::File {
-            // Re-open with nofollow and revalidate type (TOCTOU).
-            let (mut file, size_now) = open_regular_nofollow(&entry.abs)?;
-            if size_now != entry.size {
-                child_warnings.push(format!(
-                    "size changed during intake (pre={} post={size_now}); using post-open measurement",
-                    entry.size
-                ));
-            }
-            // Revalidate kind has not become a symlink/special via replacement:
-            // O_NOFOLLOW open already failed if replaced by symlink; check metadata.
-            let meta = file.metadata().map_err(|err| {
-                IntakeError::Persistence(format!("directory member metadata: {err}"))
-            })?;
-            if !meta.is_file() {
-                return Err(IntakeError::quarantine(
-                    QuarantineReason::SpecialFile,
-                    format!("file type changed during intake: {}", entry.rel),
-                ));
-            }
-            let (digest, hashed) = sha256_reader(&mut file, ctx.limits.max_file_size_bytes)
-                .map_err(|err| {
-                    if err.contains("max_file_size") {
-                        IntakeError::quarantine_rule(
-                            QuarantineReason::SizeLimitExceeded,
-                            err,
-                            "max_file_size_bytes",
-                        )
-                    } else {
-                        IntakeError::quarantine(QuarantineReason::HashFailure, err)
-                    }
-                })?;
-            (Some(digest), hashed)
-        } else {
-            (None, 0)
+/// Access problems belong to one directory; limit errors belong to the whole tree.
+fn is_unreadable(err: &IntakeError) -> bool {
+    matches!(
+        err,
+        IntakeError::Quarantined {
+            reason: QuarantineReason::UnauthorizedSource | QuarantineReason::UnsafeSymlink,
+            ..
+        }
+    )
+}
+
+fn limit(reason: QuarantineReason, rule: &str) -> IntakeError {
+    IntakeError::quarantine_rule(reason, format!("directory exceeds {rule}"), rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::guard::ResourceGuard;
+    use crate::limits::IntakeLimits;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    /// Enumerate a one-file tree, apply `change`, then read the file as intake would.
+    fn read_after(change: impl FnOnce(&Path)) -> Result<Vec<u8>, IntakeError> {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join("sub/a.json"), "{}").unwrap();
+        fs::create_dir(dir.path().join("outside")).unwrap();
+        fs::write(dir.path().join("outside/a.json"), "SECRET").unwrap();
+
+        let limits = IntakeLimits::production();
+        let guard = ResourceGuard::start(&limits);
+        let ctx = ParseContext {
+            limits: &limits,
+            guard: &guard,
+            temp_root: dir.path(),
         };
+        let root = AuthorizedRoot::open(&tree).unwrap();
+        let entries = enumerate(&root, Path::new(""), &ctx).unwrap();
+        let entry = entries.iter().find(|e| e.relative == "sub/a.json").unwrap();
+        change(dir.path());
+        root.read_file(&entry.root_relative, entry.identity, 1 << 20)
+    }
 
-        builder.push_child(ManifestChildEntry {
-            parent_artifact_id: None,
-            member_path: entry.rel.clone(),
-            normalized_member_path: entry.rel.clone(),
-            declared_member_size: entry.size,
-            measured_member_size: measured,
-            compressed_size: None,
-            compression_method: None,
-            member_sha256: sha.clone(),
-            entry_type: match entry.kind {
-                FsObjectKind::File => "file".into(),
-                FsObjectKind::Dir => "directory".into(),
-                FsObjectKind::Symlink => "symlink".into(),
-                FsObjectKind::Special => "special".into(),
-            },
-            validation_status: if child_warnings.is_empty() {
-                ValidationStatus::Passed
-            } else {
-                ValidationStatus::PassedWithWarnings
-            },
-            quarantine_status: QuarantineStatus::None,
-            warnings: child_warnings,
+    fn reason(result: Result<Vec<u8>, IntakeError>) -> QuarantineReason {
+        result.unwrap_err().quarantine_reason().unwrap()
+    }
+
+    #[test]
+    fn unchanged_file_is_read() {
+        assert_eq!(read_after(|_| {}).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn file_replaced_by_symlink_after_the_check_is_not_followed() {
+        let result = read_after(|base| {
+            fs::remove_file(base.join("tree/sub/a.json")).unwrap();
+            symlink(base.join("outside/a.json"), base.join("tree/sub/a.json")).unwrap();
         });
-
-        if records.len() < 256 {
-            let mut rec = Map::new();
-            rec.insert("relative_path".into(), Value::String(entry.rel.clone()));
-            rec.insert("size_bytes".into(), json!(measured));
-            if let Some(h) = sha {
-                rec.insert("sha256".into(), Value::String(h));
-            }
-            records.push(rec);
-        }
+        assert_eq!(reason(result), QuarantineReason::IntegrityFailure);
     }
 
-    let mut finished = builder.finish();
-    finished.format_metadata.insert(
-        "file_count".into(),
-        json!(entries
-            .iter()
-            .filter(|e| e.kind == FsObjectKind::File)
-            .count() as u64),
-    );
-    finished
-        .format_metadata
-        .insert("total_size_bytes".into(), json!(total_size));
-    finished.format_metadata.insert(
-        "ignored_files".into(),
-        json!(ignored
-            .iter()
-            .map(|(p, r)| json!({"path": p, "reason": r}))
-            .collect::<Vec<_>>()),
-    );
-    finished
-        .format_metadata
-        .insert("symlink_follow".into(), Value::String("disabled".into()));
-    finished.format_metadata.insert(
-        "traversal_mode".into(),
-        Value::String("nofollow_revalidate".into()),
-    );
-    finished.format_metadata.insert(
-        "ordering".into(),
-        Value::String("normalized_lexical".into()),
-    );
-    for (path, reason) in &ignored {
-        warnings.push(format!("ignored temporary file {path}: {reason}"));
-    }
-    finished.validation_status = if warnings.is_empty() {
-        ValidationStatus::Passed
-    } else {
-        ValidationStatus::PassedWithWarnings
-    };
-    finished.warnings.append(&mut warnings.clone());
-    Ok(ParseOutcome {
-        manifest: finished,
-        records,
-        warnings,
-    })
-}
-
-#[derive(Debug)]
-struct DirEntry {
-    rel: String,
-    abs: PathBuf,
-    size: u64,
-    kind: FsObjectKind,
-}
-
-fn walk(
-    root: &Path,
-    dir: &Path,
-    rel: &Path,
-    depth: u32,
-    ctx: &ParseContext<'_>,
-    out: &mut Vec<DirEntry>,
-    ignored: &mut Vec<(String, String)>,
-) -> Result<(), IntakeError> {
-    if depth > ctx.limits.max_directory_recursion_depth {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::RecursionLimitExceeded,
-            "directory recursion exceeds max_directory_recursion_depth",
-            "max_directory_recursion_depth",
-        ));
+    #[test]
+    fn parent_directory_replaced_by_symlink_is_not_followed() {
+        let result = read_after(|base| {
+            fs::rename(base.join("tree/sub"), base.join("tree/old")).unwrap();
+            symlink(base.join("outside"), base.join("tree/sub")).unwrap();
+        });
+        assert_eq!(reason(result), QuarantineReason::UnsafeSymlink);
     }
 
-    // Read directory entries without following links.
-    let mut names: Vec<PathBuf> = Vec::new();
-    let rd = fs::read_dir(dir).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::PermissionDenied {
-            IntakeError::quarantine(
-                QuarantineReason::UnauthorizedSource,
-                format!("permission failure reading {}", dir.display()),
-            )
-        } else {
-            IntakeError::Persistence(format!("read_dir failed: {err}"))
-        }
-    })?;
-    for entry in rd {
-        let entry = entry.map_err(|err| IntakeError::Persistence(format!("dir entry: {err}")))?;
-        names.push(entry.path());
+    #[test]
+    fn file_type_change_is_rejected() {
+        let result = read_after(|base| {
+            fs::remove_file(base.join("tree/sub/a.json")).unwrap();
+            fs::create_dir(base.join("tree/sub/a.json")).unwrap();
+        });
+        assert_eq!(reason(result), QuarantineReason::IntegrityFailure);
     }
-    // Deterministic enumeration order.
-    names.sort();
 
-    for path in names {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        if let Some(reason) = is_ignored_temporary(&name) {
-            let rel_path = join_rel(rel, &name);
-            ignored.push((rel_path, reason.to_string()));
-            continue;
-        }
-
-        // Containment check before classifying.
-        ensure_under_root(root, &path)?;
-
-        let kind = object_kind(&path)?;
-        match kind {
-            FsObjectKind::Symlink => {
-                // Detect symlink escapes without following.
-                let target = fs::read_link(&path).map_err(|err| {
-                    IntakeError::quarantine(
-                        QuarantineReason::UnsafeSymlink,
-                        format!("broken or unreadable symlink {}: {err}", path.display()),
-                    )
-                })?;
-                let resolved = if target.is_absolute() {
-                    target
-                } else {
-                    path.parent().unwrap_or(dir).join(target)
-                };
-                // If target canonicalizes outside root, or cannot be validated, reject.
-                if let Ok(canon) = fs::canonicalize(&resolved) {
-                    if !canon.starts_with(root) {
-                        return Err(IntakeError::quarantine(
-                            QuarantineReason::UnsafeSymlink,
-                            format!("symlink escape detected at {}", join_rel(rel, &name)),
-                        ));
-                    }
-                }
-                return Err(IntakeError::quarantine(
-                    QuarantineReason::UnsafeSymlink,
-                    format!(
-                        "symlink rejected by default (nofollow): {}",
-                        join_rel(rel, &name)
-                    ),
-                ));
-            }
-            FsObjectKind::Special => {
-                return Err(IntakeError::quarantine(
-                    QuarantineReason::SpecialFile,
-                    format!("special/device file rejected: {}", join_rel(rel, &name)),
-                ));
-            }
-            FsObjectKind::Dir => {
-                let child_rel = join_rel(rel, &name);
-                // Record directory node itself for manifest completeness.
-                out.push(DirEntry {
-                    rel: child_rel.clone(),
-                    abs: path.clone(),
-                    size: 0,
-                    kind: FsObjectKind::Dir,
-                });
-                walk(
-                    root,
-                    &path,
-                    Path::new(&child_rel),
-                    depth + 1,
-                    ctx,
-                    out,
-                    ignored,
-                )?;
-            }
-            FsObjectKind::File => {
-                if out.iter().filter(|e| e.kind == FsObjectKind::File).count() as u32
-                    >= ctx.limits.max_directory_file_count
-                {
-                    return Err(IntakeError::quarantine_rule(
-                        QuarantineReason::EntryLimitExceeded,
-                        "directory file count exceeds max_directory_file_count",
-                        "max_directory_file_count",
-                    ));
-                }
-                let meta = fs::symlink_metadata(&path)
-                    .map_err(|err| IntakeError::Persistence(format!("file metadata: {err}")))?;
-                if meta.len() > ctx.limits.max_file_size_bytes {
-                    return Err(IntakeError::quarantine_rule(
-                        QuarantineReason::SizeLimitExceeded,
-                        format!("file exceeds max_file_size_bytes: {}", join_rel(rel, &name)),
-                        "max_file_size_bytes",
-                    ));
-                }
-                out.push(DirEntry {
-                    rel: join_rel(rel, &name),
-                    abs: path,
-                    size: meta.len(),
-                    kind: FsObjectKind::File,
-                });
-            }
-        }
+    #[test]
+    fn content_changed_after_enumeration_is_rejected() {
+        let result = read_after(|base| {
+            fs::write(base.join("tree/sub/a.json"), r#"{"later":1}"#).unwrap();
+        });
+        assert_eq!(reason(result), QuarantineReason::IntegrityFailure);
     }
-    Ok(())
-}
 
-fn join_rel(rel: &Path, name: &str) -> String {
-    if rel.as_os_str().is_empty() {
-        name.replace('\\', "/")
-    } else {
-        format!("{}/{}", rel.to_string_lossy().replace('\\', "/"), name)
+    #[test]
+    fn same_size_replacement_is_rejected() {
+        let result = read_after(|base| {
+            fs::write(base.join("tree/new"), "[]").unwrap();
+            fs::rename(base.join("tree/new"), base.join("tree/sub/a.json")).unwrap();
+        });
+        assert_eq!(reason(result), QuarantineReason::IntegrityFailure);
     }
 }

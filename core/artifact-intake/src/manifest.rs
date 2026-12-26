@@ -1,6 +1,6 @@
 //! Normalized intake manifests with deterministic field ordering.
 
-use crate::error::QuarantineReason;
+use crate::error::{IntakeError, QuarantineReason};
 use crate::types::{
     DetectedFormat, IntegrityStatus, QuarantineStatus, ValidationStatus, ValueOrigin,
     PARSER_VERSION,
@@ -94,8 +94,62 @@ pub struct ManifestChildEntry {
     pub validation_status: ValidationStatus,
     /// Quarantine status.
     pub quarantine_status: QuarantineStatus,
+    /// Detected media type, for directory children whose content was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_media_type: Option<String>,
+    /// Vault artifact id, for accepted directory children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_id: Option<String>,
+    /// The child's own manifest, for accepted directory children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_reference: Option<String>,
+    /// Quarantine id, when the child was quarantined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_id: Option<String>,
+    /// Why the child was quarantined or rejected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quarantine_reason: Option<QuarantineReason>,
+    /// Limit or rule that triggered quarantine or rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggered_limit: Option<String>,
     /// Warnings.
     pub warnings: Vec<String>,
+}
+
+impl ManifestChildEntry {
+    /// Start a pending entry.
+    #[must_use]
+    pub fn new(member_path: String, normalized_member_path: String, entry_type: &str) -> Self {
+        Self {
+            parent_artifact_id: None,
+            member_path,
+            normalized_member_path,
+            declared_member_size: 0,
+            measured_member_size: 0,
+            compressed_size: None,
+            compression_method: None,
+            member_sha256: None,
+            entry_type: entry_type.to_string(),
+            validation_status: ValidationStatus::Pending,
+            quarantine_status: QuarantineStatus::None,
+            detected_media_type: None,
+            artifact_id: None,
+            manifest_reference: None,
+            quarantine_id: None,
+            quarantine_reason: None,
+            triggered_limit: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Approximate retained size, for memory accounting.
+    #[must_use]
+    pub fn cost(&self) -> u64 {
+        let text = self.member_path.len()
+            + self.normalized_member_path.len()
+            + self.warnings.iter().map(String::len).sum::<usize>();
+        (std::mem::size_of::<Self>() + 256 + text) as u64
+    }
 }
 
 /// Normalized intake manifest.
@@ -201,68 +255,41 @@ impl IntakeManifest {
 pub struct ManifestBuilder {
     manifest: IntakeManifest,
     max_children: u32,
-    truncated: bool,
 }
 
 impl ManifestBuilder {
     /// Start a new builder.
     #[must_use]
-    pub fn new(manifest: IntakeManifest, max_children: u32) -> Self {
+    pub const fn new(manifest: IntakeManifest, max_children: u32) -> Self {
         Self {
             manifest,
             max_children,
-            truncated: false,
         }
     }
 
-    /// Push a child entry if under the limit; otherwise record truncation warning.
-    pub fn push_child(&mut self, child: ManifestChildEntry) {
-        if self.manifest.child_entries.len() as u32 >= self.max_children {
-            if !self.truncated {
-                self.manifest.warnings.push(format!(
-                    "manifest child entries truncated at max_manifest_entry_count={}",
-                    self.max_children
-                ));
-                self.truncated = true;
-            }
-            return;
+    /// Add a child entry.
+    ///
+    /// # Errors
+    /// Returns `entry_limit_exceeded` past the limit; a manifest is never truncated.
+    pub fn push_child(&mut self, child: ManifestChildEntry) -> Result<(), IntakeError> {
+        if self.manifest.child_entries.len() >= self.max_children as usize {
+            return Err(IntakeError::quarantine_rule(
+                QuarantineReason::EntryLimitExceeded,
+                "manifest exceeds max_manifest_entry_count",
+                "max_manifest_entry_count",
+            ));
         }
         self.manifest.child_entries.push(child);
+        Ok(())
     }
 
-    /// Sort children by normalized path for deterministic manifests.
-    pub fn sort_children(&mut self) {
+    /// Finish with children sorted by normalized path.
+    #[must_use]
+    pub fn finish(mut self) -> IntakeManifest {
         self.manifest
             .child_entries
             .sort_by(|a, b| a.normalized_member_path.cmp(&b.normalized_member_path));
-    }
-
-    /// Finish building.
-    #[must_use]
-    pub fn finish(mut self) -> IntakeManifest {
-        self.sort_children();
         self.manifest
-    }
-
-    /// Mutable access for format metadata.
-    pub fn format_metadata_mut(&mut self) -> &mut Map<String, Value> {
-        &mut self.manifest.format_metadata
-    }
-
-    /// Borrow manifest under construction.
-    #[must_use]
-    pub const fn manifest(&self) -> &IntakeManifest {
-        &self.manifest
-    }
-
-    /// Mutable warnings.
-    pub fn warnings_mut(&mut self) -> &mut Vec<String> {
-        &mut self.manifest.warnings
-    }
-
-    /// Mutable errors.
-    pub fn errors_mut(&mut self) -> &mut Vec<String> {
-        &mut self.manifest.errors
     }
 }
 

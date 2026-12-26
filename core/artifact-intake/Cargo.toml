@@ -26,7 +26,8 @@ tempfile = { workspace = true }
 csv = { workspace = true }
 quick-xml = { workspace = true }
 zip = { workspace = true }
-libc = { workspace = true }
+rustix = { workspace = true }
+crc32fast = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
