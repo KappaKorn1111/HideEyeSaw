@@ -4,57 +4,34 @@ use crate::error::IntakeError;
 use crate::types::IntakeRequest;
 use hideeyesaw_domain::{ArtifactKind, ArtifactSourceType, AuditLog, Sha256Hex};
 use hideeyesaw_vault::{
-    ActorType, EncryptionConfig, IngestRequest, KeyMaterial, MemoryKeyProvider, TimestampQuality,
-    Vault,
+    ActorType, IngestRequest, KeyProvider, TimestampQuality, UnavailableKeyProvider, Vault,
 };
 use std::path::Path;
 use std::sync::Arc;
 
-/// Store accepted bytes into an existing or newly initialized vault root.
+/// Store accepted bytes in an existing vault and return the vault's artifact id.
 ///
-/// Uses fixture-plaintext encryption when the vault is created for synthetic tests.
-/// Production callers should pre-initialize the vault with required encryption.
+/// Never creates a vault or a key. A missing vault, or an encrypted vault without a key
+/// provider, is an error.
 ///
 /// # Errors
 /// Returns vault-mapped intake errors.
 pub fn store_accepted_in_vault(
     vault_root: &Path,
+    keys: Option<Arc<dyn KeyProvider>>,
     request: &IntakeRequest,
-    artifact_id: &str,
     bytes: &[u8],
     sha256: Option<&str>,
     size_bytes: u64,
     media_type: &str,
+    max_bytes: u64,
 ) -> Result<String, IntakeError> {
-    let digest = sha256.ok_or_else(|| {
-        IntakeError::reject(
-            crate::error::QuarantineReason::IntegrityFailure,
-            "vault store requires sha256",
-        )
-    })?;
+    let digest = sha256.ok_or(IntakeError::MissingField("sha256"))?;
     let sha = Sha256Hex::parse(digest).map_err(|err| IntakeError::Vault(err.to_string()))?;
-
-    let audit = AuditLog::new();
-    let keys = Arc::new(MemoryKeyProvider::new(
-        "intake-bridge-key-ref",
-        KeyMaterial::random(),
-        1,
-    ));
-
-    let db = vault_root.join("metadata").join("vault.db");
-    let mut vault = if db.is_file() {
-        Vault::open(vault_root, keys, audit, 64 * 1024 * 1024)
-            .map_err(|err| IntakeError::Vault(err.to_string()))?
-    } else {
-        Vault::initialize_vault(
-            vault_root,
-            EncryptionConfig::synthetic_fixture_plaintext(),
-            keys,
-            audit,
-            64 * 1024 * 1024,
-        )
-        .map_err(|err| IntakeError::Vault(err.to_string()))?
-    };
+    let keys =
+        keys.unwrap_or_else(|| Arc::new(UnavailableKeyProvider::new("intake-no-key-provider")));
+    let mut vault = Vault::open(vault_root, keys, AuditLog::new(), max_bytes)
+        .map_err(|err| IntakeError::Vault(err.to_string()))?;
 
     let ingest = IngestRequest {
         filename: request.declared_filename.clone(),
@@ -86,10 +63,7 @@ pub fn store_accepted_in_vault(
         .ingest_artifact(&ingest, bytes)
         .map_err(|err| IntakeError::Vault(err.to_string()))?;
 
-    // Prefer vault artifact id when ingest succeeds; fall back to intake id.
-    let id = result.artifact.id.to_string();
-    let _ = artifact_id;
-    Ok(format!("vault://artifact/{id}"))
+    Ok(result.artifact.id.to_string())
 }
 
 fn artifact_kind_for(media_type: &str) -> ArtifactKind {
