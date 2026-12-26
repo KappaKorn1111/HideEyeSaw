@@ -7,6 +7,9 @@
 const MAX_DEPTH: u32 = 16;
 const TOKEN_BUDGET: u32 = 50_000;
 const MAX_FIELD_CHARS: usize = 4_096;
+/// Longest name prefix kept. Every name this decoder compares is shorter, so cutting a name
+/// cannot make it match, and hostile records cannot fill the element path with long names.
+const MAX_NAME_CHARS: usize = 64;
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -90,7 +93,8 @@ impl Decoder<'_> {
         let offset = self.u32(at)? as usize;
         let mut cursor = offset + 6;
         let chars = usize::from(self.u16(&mut cursor)?);
-        let name = self.utf16(cursor, chars)?;
+        self.bytes(cursor, chars * 2)?;
+        let name = self.utf16(cursor, chars.min(MAX_NAME_CHARS))?;
         if offset == *at {
             *at = cursor + chars * 2 + 2;
         }

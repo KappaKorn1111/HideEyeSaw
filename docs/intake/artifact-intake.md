@@ -67,6 +67,8 @@ All limits are fields of `IntakeLimits`. `show_limits` prints the defaults, and 
 
 Time is checked between units of work. Memory is an accounted estimate of loaded and retained data. Neither is an operating-system limit.
 
+Parsed JSON takes about 10 to 20 times as much memory as its text. With the default `max_memory_bytes`, JSON logs from about 30 MB (short records) or 50 MB (longer ones) are quarantined as `memory_limit_exceeded`, although they are within `max_file_size_bytes`. Raise `max_memory_bytes` to accept them.
+
 ## Command
 
 ```bash
