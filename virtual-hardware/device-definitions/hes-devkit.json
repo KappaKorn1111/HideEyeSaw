@@ -1,0 +1,12 @@
+{
+  "device_id": "hes-devkit",
+  "product": "HideEyeSaw",
+  "architecture": "aarch64",
+  "board": "hes-devkit",
+  "revision": "B",
+  "secure_boot": true,
+  "slots": ["A", "B"],
+  "health_endpoint": "virtual://hes-devkit/health",
+  "qemu_machine": "virt",
+  "renode_platform": "platforms/hes-devkit.repl"
+}

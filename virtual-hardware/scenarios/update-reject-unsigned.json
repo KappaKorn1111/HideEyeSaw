@@ -1,0 +1,15 @@
+{
+  "scenario_id": "update-reject-unsigned",
+  "device": "hes-devkit",
+  "steps": ["boot", "validate_update"],
+  "package": {
+    "signed": false,
+    "hash_valid": true,
+    "hardware_compatible": true,
+    "rollback_ready": true
+  },
+  "expect": {
+    "update": "rejected",
+    "reason": "unsigned"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0.0",
+  "device_id": "dev-1",
+  "board": "hes-devkit",
+  "architecture": "powerpc",
+  "revision": "B"
+}

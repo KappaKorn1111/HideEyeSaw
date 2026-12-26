@@ -1,0 +1,23 @@
+{
+  "name": "hideeyesaw",
+  "private": true,
+  "version": "0.1.0",
+  "description": "HideEyeSaw monorepo root — defensive security operator console and tooling",
+  "packageManager": "pnpm@10.33.4",
+  "scripts": {
+    "lint": "pnpm --filter @hideeyesaw/console lint",
+    "format": "pnpm --filter @hideeyesaw/console format",
+    "format:check": "pnpm --filter @hideeyesaw/console format:check",
+    "typecheck": "pnpm --filter @hideeyesaw/console typecheck",
+    "test": "pnpm --filter @hideeyesaw/console test",
+    "build": "pnpm --filter @hideeyesaw/console build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

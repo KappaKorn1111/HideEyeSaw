@@ -1,0 +1,80 @@
+# Rust
+/target/
+**/*.rs.bk
+Cargo.toml.orig
+
+# Node / pnpm
+node_modules/
+console/dist/
+console/coverage/
+*.tsbuildinfo
+.pnpm-store/
+.npm/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Build / generated artifacts
+/build/
+/out/
+/dist/
+firmware/build/
+firmware/out/
+*.o
+*.a
+*.elf
+*.bin
+*.hex
+*.map
+!schemas/**/*.json
+!rules/**/*.json
+!virtual-hardware/**/*.json
+!firmware/**/*.json
+!tests/**/*.json
+
+# Logs and reports
+*.log
+/reports/
+/artifacts/
+test-results/
+coverage/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Secrets and private material (never commit)
+*.pem
+*.p12
+*.pfx
+*.key
+!tests/security/fixtures/**/*.key.example
+id_rsa
+id_ed25519
+*.secret
+.env
+.env.*
+!.env.example
+credentials.json
+secrets/
+private-keys/
+
+# Prohibited / lab sample quarantine (never commit live samples)
+samples/
+malware/
+quarantine/
+*.sample.bin
+
+# Local tooling
+.direnv/
+.cache/
+tmp/
+worktrees/

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hideeyesaw.local/rules/schemas/v1/rule-metadata.schema.json",
+  "title": "HideEyeSaw Detection Rule Metadata",
+  "description": "Pre-execution rule metadata (schema version 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "rule_id",
+    "title",
+    "format",
+    "version",
+    "severity",
+    "author",
+    "tags",
+    "requires_approval"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "rule_id": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "format": { "type": "string", "enum": ["sigma", "custom"] },
+    "version": { "type": "string", "minLength": 1 },
+    "severity": {
+      "type": "string",
+      "enum": ["informational", "low", "medium", "high", "critical"]
+    },
+    "author": { "type": "string", "minLength": 1 },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "requires_approval": { "type": "boolean" }
+  }
+}

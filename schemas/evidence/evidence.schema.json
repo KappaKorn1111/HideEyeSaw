@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hideeyesaw.local/schemas/evidence/v1/evidence.schema.json",
+  "title": "HideEyeSaw Evidence",
+  "description": "Sealed evidence record with integrity digest (schema version 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "evidence_id",
+    "class",
+    "artifact_id",
+    "integrity_sha256",
+    "sealed_at"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "evidence_id": { "type": "string", "minLength": 1 },
+    "class": {
+      "type": "string",
+      "enum": ["raw_artifact", "derived_extract", "analyst_note", "firmware_package"]
+    },
+    "artifact_id": { "type": "string", "minLength": 1 },
+    "integrity_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "sealed_at": { "type": "string", "format": "date-time" },
+    "retention_policy": { "type": ["string", "null"] }
+  }
+}

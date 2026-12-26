@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0.0",
+  "rule_id": "DET-001",
+  "title": "Suspicious packed binary",
+  "format": "sigma",
+  "version": "1.0.0",
+  "severity": "nuclear",
+  "author": "detections",
+  "tags": [
+    "malware-research"
+  ],
+  "requires_approval": false
+}

@@ -1,0 +1,64 @@
+# Security Policy — HideEyeSaw
+
+## Threat Model (Summary)
+
+HideEyeSaw handles potentially malicious samples, forensic evidence, firmware images, and signing metadata. Primary threats include:
+
+- Accidental introduction of offensive capability
+- Evidence tampering or integrity loss
+- Secret / signing-key exposure to logs, AI runtimes, or git
+- Installation of unsigned, hash-invalid, or hardware-incompatible updates
+- Sandbox escape into host credentials or production systems
+- AI systems approving high-impact actions without a human
+
+## Secret-Handling Rules
+
+- Never commit private keys, `.pem`/`.p12`/`.pfx`/`.key` material, or cloud credentials.
+- Never pass signing keys or raw secrets into AI coding-agent context.
+- Use environment isolation and local secret stores outside the repository.
+- Rotate immediately on suspected exposure and treat git history as hostile until proven clean.
+
+## Evidence-Protection Rules
+
+- Hash on intake; seal evidence with integrity digests.
+- Record access audit events for metadata view, content read, export, and verify.
+- Prefer local-first storage; no cloud upload by default.
+- Preserve provenance; reject missing provenance via Fortress.
+
+## Sandbox Requirements
+
+Untrusted execution must be offline by default, snapshot-based, resource-limited, non-persistent, isolated from host credentials and production systems, filesystem-restricted, and explicitly human-approved before enablement. See `docs/security/boundaries-and-privacy.md`.
+
+## Update-Signing Policy
+
+- SWUpdate packages must present a valid signature.
+- Payload SHA-256 must match.
+- Hardware compatibility must pass.
+- Rollback reference must exist and be tested.
+- Unsigned / invalid / incompatible / non-rollbackable packages are rejected.
+
+## Prohibited Functionality
+
+HideEyeSaw rejects credential harvesting, phishing, malware propagation, offensive persistence/evasion, exploitation tooling, C2, exfiltration, covert surveillance, unauthorized scanning, ransomware builders, third-party control bypass kits, unauthorized access helpers, packaging of live malware into product artifacts, and AI self-approval of high-impact actions.
+
+## Fortress Gates
+
+See `docs/security/fortress-gates.md` for:
+
+- **10 rejection rules** for PRs/features/dependencies/workflows/AI changes
+- **9 release-blocking gates**
+
+Runtime evaluation is implemented in `core/policy`.
+
+## Vulnerability Reporting
+
+Report suspected vulnerabilities privately to the repository maintainers via GitHub Security Advisories (preferred) or a private maintainer contact channel. Do not open public issues for active exploitation details.
+
+Include:
+
+1. Affected component and version/commit
+2. Impact assessment
+3. Reproduction in a local offline lab only
+4. Any known mitigations
+
+Maintainers will acknowledge and coordinate remediation. Do not attach live malware samples to reports; provide hashes and offline reproduction notes instead.

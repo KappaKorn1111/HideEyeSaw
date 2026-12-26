@@ -1,0 +1,8 @@
+{
+  "schema_version": "1.0.0",
+  "evidence_id": "",
+  "class": "raw_artifact",
+  "artifact_id": "art-1",
+  "integrity_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "sealed_at": "2024-01-01T00:02:00Z"
+}

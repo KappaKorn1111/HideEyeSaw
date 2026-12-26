@@ -1,0 +1,6 @@
+// HideEyeSaw microcontroller platform descriptor for Renode (foundational).
+sysbus:
+  cpu: CPU.CortexM @ sysbus
+    cpuType: "cortex-m4"
+  memory: Memory.Memory @ sysbus 0x0
+    size: 0x80000

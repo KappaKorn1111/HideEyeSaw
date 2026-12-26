@@ -1,0 +1,15 @@
+{
+  "scenario_id": "update-install",
+  "device": "hes-devkit",
+  "steps": ["boot", "validate_update", "install_update", "verify"],
+  "package": {
+    "signed": true,
+    "hash_valid": true,
+    "hardware_compatible": true,
+    "rollback_ready": true
+  },
+  "expect": {
+    "update": "installed",
+    "active_slot": "B"
+  }
+}

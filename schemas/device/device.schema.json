@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://hideeyesaw.local/schemas/device/v1/device.schema.json",
+  "title": "HideEyeSaw Device",
+  "description": "Device identity for firmware and update targeting (schema version 1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "device_id",
+    "board",
+    "architecture",
+    "revision"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "device_id": { "type": "string", "minLength": 1 },
+    "board": { "type": "string", "minLength": 1 },
+    "architecture": {
+      "type": "string",
+      "enum": ["armv7", "aarch64", "x86_64", "riscv64"]
+    },
+    "revision": { "type": "string", "minLength": 1 },
+    "secure_boot_enabled": { "type": "boolean", "default": true }
+  }
+}

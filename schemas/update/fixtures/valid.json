@@ -1,0 +1,15 @@
+{
+  "schema_version": "1.0.0",
+  "name": "hideeyesaw-rootfs",
+  "version": "1.0.0",
+  "payload_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "signature_present": true,
+  "signature_valid": true,
+  "hardware": {
+    "board": "hes-devkit",
+    "architecture": "aarch64",
+    "min_revision": "B"
+  },
+  "rollback_reference": "slot-a:0.9.0",
+  "rollback_tested": true
+}
