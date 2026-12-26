@@ -6,18 +6,19 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 
 | Area | Path | Responsibility |
 |---|---|---|
-| Defensive core | `core/*` | Evidence, detection, timeline, scoring, policy, orchestration, reporting, update validation |
+| Defensive core | `core/*` | Domain model, evidence, detection, timeline, scoring, policy, orchestration, reporting, update validation |
 | Operator console | `console/` | Local UI shell for boundaries, loop status, Fortress summary |
 | Firmware | `firmware/` | Target manifests, boot metadata, SWUpdate definitions, deterministic build metadata |
 | Virtual hardware | `virtual-hardware/` | Device definitions, QEMU/Renode descriptors, scenario harness |
 | Rules | `rules/` | Sigma + `custom/` detection rules, rule schemas, fixtures |
-| Data schemas | `schemas/` | Versioned interchange contracts |
+| Data schemas | `schemas/` | Draft 2020-12 contracts (`urn:hideeyesaw:schema:<entity>:v1`) + shared definitions |
 | Tests | `tests/` | Integration, e2e, security, regression, fixtures |
 | Scripts | `scripts/` | Fail-closed automation for schemas/firmware/virtual/security |
 | Docs | `docs/` | Charter, security, operations, ADRs |
 
 ## Component Responsibilities
 
+- **domain** — Prompt 03 entity SSOT: schemas-aligned models, lifecycle transitions, canonical hashing, evidence sealing, SQLite sealed-immutability
 - **artifact-intake** — hash, provenance, immutable acceptance
 - **evidence** — seal, verify, access audit events
 - **detection** — rule pre-validation, evidence-linked results
@@ -45,10 +46,12 @@ Artifact bytes + provenance
 
 1. Collect under authorization
 2. Hash and preserve (intake)
-3. Seal as evidence with integrity digest
+3. Observe → review → seal Evidence with canonical `sealed_record_hash`
 4. Analyze / detect / score with citations
-5. Review and retain per policy
-6. Export only with audited justification
+5. Corrections create a new Evidence record (`supersedes_id`); sealed originals are immutable at application and SQLite layers
+6. Review and retain per policy; export only with audited justification
+
+See `docs/domain/` and ADR 0006.
 
 ## Firmware / Update Lifecycle
 

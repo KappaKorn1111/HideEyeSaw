@@ -65,7 +65,7 @@ pnpm build
 ### Schemas / Firmware / Virtual
 
 ```bash
-make schemas-check schemas-test schemas-compatibility
+make schemas-check schemas-test schemas-compatibility schemas-migrate
 make firmware-check firmware-build firmware-test firmware-size
 make virtual-check virtual-boot-test virtual-update-test virtual-rollback-test
 ```
@@ -73,15 +73,15 @@ make virtual-check virtual-boot-test virtual-update-test virtual-rollback-test
 ## Repository Structure
 
 ```text
-core/                 Rust defensive core crates
-console/              TypeScript operator console
+core/                 Rust defensive core crates (includes core/domain)
+console/              TypeScript operator console + domain validators
 firmware/             Target/boot/update metadata + build metadata
 virtual-hardware/     Device defs, QEMU/Renode descriptors, scenarios
 rules/                Sigma + custom rules and rule schemas
-schemas/              Versioned JSON schemas
-tests/                Integration/e2e/security/regression fixtures
+schemas/              Draft 2020-12 domain schemas (urn:hideeyesaw:schema:…:v1)
+tests/                Integration/e2e/security/regression + compatibility fixtures
 scripts/              Fail-closed automation
-docs/                 Charter, security, ADRs, operations
+docs/                 Charter, domain model, security, ADRs, operations
 .github/workflows/    CI
 ```
 
@@ -89,6 +89,9 @@ docs/                 Charter, security, ADRs, operations
 
 - Product charter: `docs/architecture/product-charter.md`
 - MVP requirements: `docs/architecture/mvp-requirements.md`
+- Domain model: `docs/domain/domain-model.md`
+- Schema versioning: `docs/domain/schema-versioning.md`
+- Evidence immutability: `docs/domain/evidence-immutability.md`
 - Decision log: `docs/architecture/decision-log.md`
 - Risk/dependency register: `docs/architecture/risk-and-dependency-register.md`
 - Architecture: `ARCHITECTURE.md`

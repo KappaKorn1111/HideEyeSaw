@@ -24,6 +24,7 @@ venv/
 /dist/
 firmware/build/
 firmware/out/
+tests/migration/output/
 *.o
 *.a
 *.elf

@@ -74,3 +74,5 @@ export function buildConsoleSnapshot(loop: OperatingLoopState): ConsoleSnapshot 
 export function isHighImpactStage(stage: OperatingLoopStage): boolean {
   return stage === "Remediate" || stage === "Update" || stage === "Recover";
 }
+
+export * from "./domain/index";

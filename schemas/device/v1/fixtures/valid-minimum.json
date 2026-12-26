@@ -1,0 +1,27 @@
+{
+  "id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "entity_type": "device",
+  "schema_version": "1.0.0",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:01:00Z",
+  "lifecycle_state": "unknown",
+  "labels": {
+    "env": "lab"
+  },
+  "metadata": {
+    "synthetic": true
+  },
+  "device_identifier": "hes-devkit-001",
+  "device_type": "virtual",
+  "hardware_family": "hes-devkit",
+  "hardware_revision": "rev-a",
+  "architecture": "aarch64",
+  "firmware_version": "0.1.0",
+  "operating_system_version": "linux-6.6",
+  "capabilities": [
+    "boot",
+    "update",
+    "rollback"
+  ],
+  "trust_state": "unknown"
+}

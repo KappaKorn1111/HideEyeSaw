@@ -12,8 +12,9 @@
 | **D-008** | Updates must be signed, hash-verified, hardware-compatible, and rollback-tested before install. | Fail-safe recovery and secure-update mission requirements. | Accepted | 2026-12-25 |
 | **D-009** | JSON schemas are versioned (`schema_version`) and reject unknown fields (`additionalProperties: false`). | Deterministic validation and explicit migrations. | Accepted | 2026-12-25 |
 | **D-010** | CI and `make ci` are release-blocking Fortress gates; secrets/keys/prohibited content scanners are mandatory. | Repository protection and reproducible quality bar. | Accepted | 2026-12-25 |
+| **D-011** | Domain entities use versioned JSON Schema Draft 2020-12 (`urn:hideeyesaw:schema:<entity>:v1`) as SSOT; UUIDv7 IDs; sealed Evidence is immutable at application and SQLite layers with audited correction-via-supersede only. | Deterministic contracts, Fortress evidence integrity, explicit migrations. | Accepted | 2026-12-26 |
 
 ## Notes
 
-- Detailed ADR write-ups for monorepo/Rust/console/local-first/CI live in `docs/decisions/`.
+- Detailed ADR write-ups for monorepo/Rust/console/local-first/CI/domain live in `docs/decisions/`.
 - Changes to accepted decisions require a new ADR and an update to this table.

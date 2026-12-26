@@ -1,0 +1,71 @@
+{
+  "fixture_id": "compat-artifact-v1-001",
+  "description": "Historical valid v1 artifact payload must remain readable.",
+  "schema_id": "urn:hideeyesaw:schema:artifact:v1",
+  "expected_validation": "valid",
+  "expected_lifecycle_state": "imported",
+  "expected_migration_result": {
+    "migrated": false,
+    "from_version": "1.0.0",
+    "to_version": "1.0.0",
+    "preserved_id": "018f1a2b-3c4d-7000-8000-000000000001"
+  },
+  "expected_normalized_output": {
+    "id": "018f1a2b-3c4d-7000-8000-000000000001",
+    "entity_type": "artifact",
+    "schema_version": "1.0.0",
+    "created_at": "2024-06-01T12:00:00Z",
+    "updated_at": "2024-06-01T12:01:00Z",
+    "lifecycle_state": "imported",
+    "labels": {
+      "env": "lab"
+    },
+    "metadata": {
+      "synthetic": true
+    },
+    "artifact_type": "event_log",
+    "media_type": "application/json",
+    "filename": "sample-events.json",
+    "size_bytes": 3,
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "source_type": "test_fixture",
+    "source_reference": "fixtures/sample-events.json",
+    "acquired_at": "2024-06-01T12:00:00Z",
+    "storage_reference": "store://artifacts/018f1a2b-3c4d-7000-8000-000000000001",
+    "provenance": {
+      "source": "synthetic-lab",
+      "method": "fixture-load",
+      "recorded_at": "2024-06-01T12:00:00Z",
+      "actor_id": "tester-1"
+    }
+  },
+  "payload": {
+    "id": "018f1a2b-3c4d-7000-8000-000000000001",
+    "entity_type": "artifact",
+    "schema_version": "1.0.0",
+    "created_at": "2024-06-01T12:00:00Z",
+    "updated_at": "2024-06-01T12:01:00Z",
+    "lifecycle_state": "imported",
+    "labels": {
+      "env": "lab"
+    },
+    "metadata": {
+      "synthetic": true
+    },
+    "artifact_type": "event_log",
+    "media_type": "application/json",
+    "filename": "sample-events.json",
+    "size_bytes": 3,
+    "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "source_type": "test_fixture",
+    "source_reference": "fixtures/sample-events.json",
+    "acquired_at": "2024-06-01T12:00:00Z",
+    "storage_reference": "store://artifacts/018f1a2b-3c4d-7000-8000-000000000001",
+    "provenance": {
+      "source": "synthetic-lab",
+      "method": "fixture-load",
+      "recorded_at": "2024-06-01T12:00:00Z",
+      "actor_id": "tester-1"
+    }
+  }
+}

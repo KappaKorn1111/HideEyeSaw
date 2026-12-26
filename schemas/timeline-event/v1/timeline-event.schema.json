@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:timeline-event:v1",
+  "title": "HideEyeSaw Timeline Event",
+  "description": "Chronological event associated with a Case, Artifact, Device, or Evidence record.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "event_type",
+    "observed_at",
+    "timestamp_quality",
+    "source_reference",
+    "description",
+    "related_entity_ids",
+    "confidence"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "timeline_event"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "recorded",
+        "reviewed",
+        "published",
+        "archived"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "event_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "observed_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "timestamp_quality": {
+      "type": "string",
+      "enum": [
+        "exact",
+        "approximate",
+        "inferred",
+        "range",
+        "unknown"
+      ]
+    },
+    "source_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "related_entity_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "confidence": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/confidence"
+    },
+    "source_timestamp_raw": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "case_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "timeline_event",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "recorded",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "event_type": "process_start",
+      "observed_at": "2024-06-01T12:00:00Z",
+      "timestamp_quality": "exact",
+      "source_reference": "evidence:018f1a2b-3c4d-7000-8000-000000000001",
+      "description": "Synthetic process start timeline event",
+      "related_entity_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000001",
+        "018f1a2b-3c4d-7000-8000-000000000002"
+      ],
+      "confidence": 1.0,
+      "source_timestamp_raw": "2024-06-01T12:00:00+00:00"
+    }
+  ]
+}

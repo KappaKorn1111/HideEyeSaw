@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:case:v1",
+  "title": "HideEyeSaw Case",
+  "description": "Authorized investigation or engineering review container.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "title",
+    "description",
+    "case_type",
+    "priority",
+    "scope",
+    "owner_reference",
+    "artifact_ids",
+    "evidence_ids",
+    "detection_ids",
+    "timeline_event_ids"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "case"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "open",
+        "triage",
+        "investigating",
+        "review",
+        "closed",
+        "archived"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "case_type": {
+      "type": "string",
+      "enum": [
+        "forensic_review",
+        "malware_research",
+        "firmware_review",
+        "update_review",
+        "security_validation",
+        "incident_analysis",
+        "engineering_investigation"
+      ]
+    },
+    "priority": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/priority"
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "authorization_reference",
+        "systems",
+        "environments"
+      ],
+      "properties": {
+        "authorization_reference": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "systems": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "environments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "owner_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "artifact_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "evidence_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "detection_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "timeline_event_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "closure_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "body",
+          "created_at",
+          "author_id"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          },
+          "created_at": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+          },
+          "author_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "case",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "draft",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "title": "Synthetic lab case",
+      "description": "Authorized synthetic investigation container",
+      "case_type": "security_validation",
+      "priority": "medium",
+      "scope": {
+        "authorization_reference": "AUTH-LAB-001",
+        "systems": [
+          "hes-devkit-virtual"
+        ],
+        "environments": [
+          "lab"
+        ]
+      },
+      "owner_reference": "analyst-1",
+      "artifact_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000002"
+      ],
+      "evidence_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000001"
+      ],
+      "detection_ids": [],
+      "timeline_event_ids": []
+    }
+  ]
+}
