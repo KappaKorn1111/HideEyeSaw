@@ -48,27 +48,28 @@
     },
     "source_reference": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 2048
+      "maxLength": 4096
     },
     "source_type": {
       "type": "string",
-      "enum": ["file", "archive", "directory", "bytes"]
+      "enum": [
+        "file",
+        "archive",
+        "directory",
+        "bytes"
+      ]
     },
     "authorization_scope": {
       "type": "string",
-      "minLength": 1,
       "maxLength": 512
     },
     "declared_filename": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 1024
+      "maxLength": 4096
     },
     "normalized_relative_path": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 2048
+      "maxLength": 4096
     },
     "declared_media_type": {
       "type": "string",
@@ -111,7 +112,12 @@
     },
     "acquired_at_origin": {
       "type": "string",
-      "enum": ["observed", "supplied", "inferred", "unknown"]
+      "enum": [
+        "observed",
+        "supplied",
+        "inferred",
+        "unknown"
+      ]
     },
     "imported_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
@@ -128,20 +134,33 @@
     },
     "validation_status": {
       "type": "string",
-      "enum": ["passed", "passed_with_warnings", "failed", "pending"]
+      "enum": [
+        "passed",
+        "passed_with_warnings",
+        "failed",
+        "pending"
+      ]
     },
     "quarantine_status": {
       "type": "string",
-      "enum": ["none", "pending", "accepted_after_review", "rejected"]
+      "enum": [
+        "none",
+        "pending",
+        "accepted_after_review",
+        "rejected"
+      ]
     },
     "integrity_status": {
       "type": "string",
-      "enum": ["verified", "calculated", "failed", "missing"]
+      "enum": [
+        "verified",
+        "calculated",
+        "failed",
+        "missing"
+      ]
     },
     "quarantine_reason": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
+      "$ref": "urn:hideeyesaw:schema:intake-manifest:v1#/$defs/quarantineReason"
     },
     "warnings": {
       "type": "array",
@@ -161,7 +180,6 @@
     },
     "child_entries": {
       "type": "array",
-      "maxItems": 50000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -182,12 +200,12 @@
           "member_path": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 2048
+            "maxLength": 4096
           },
           "normalized_member_path": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 2048
+            "maxLength": 4096
           },
           "declared_member_size": {
             "type": "integer",
@@ -215,11 +233,21 @@
           },
           "validation_status": {
             "type": "string",
-            "enum": ["passed", "passed_with_warnings", "failed", "pending"]
+            "enum": [
+              "passed",
+              "passed_with_warnings",
+              "failed",
+              "pending"
+            ]
           },
           "quarantine_status": {
             "type": "string",
-            "enum": ["none", "pending", "accepted_after_review", "rejected"]
+            "enum": [
+              "none",
+              "pending",
+              "accepted_after_review",
+              "rejected"
+            ]
           },
           "warnings": {
             "type": "array",
@@ -228,8 +256,57 @@
               "maxLength": 2048
             },
             "maxItems": 1000
+          },
+          "detected_media_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "artifact_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "manifest_reference": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "quarantine_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "quarantine_reason": {
+            "$ref": "urn:hideeyesaw:schema:intake-manifest:v1#/$defs/quarantineReason"
+          },
+          "triggered_limit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "quarantine_reason"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "artifact_id"
+                ]
+              },
+              "properties": {
+                "quarantine_status": {
+                  "enum": [
+                    "pending",
+                    "rejected"
+                  ]
+                },
+                "validation_status": {
+                  "const": "failed"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "provenance": {
@@ -245,6 +322,80 @@
     },
     "created_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "validation_status": {
+            "const": "failed"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "artifact_id"
+          ]
+        },
+        "properties": {
+          "errors": {
+            "minItems": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "quarantine_reason"
+        ]
+      },
+      "then": {
+        "properties": {
+          "validation_status": {
+            "const": "failed"
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "quarantineReason": {
+      "type": "string",
+      "description": "Why content was quarantined or rejected.",
+      "enum": [
+        "unsupported_type",
+        "malformed_input",
+        "malformed_json",
+        "malformed_xml",
+        "malformed_csv",
+        "malformed_evtx",
+        "malformed_zip",
+        "invalid_encoding",
+        "hash_failure",
+        "size_limit_exceeded",
+        "entry_limit_exceeded",
+        "recursion_limit_exceeded",
+        "memory_limit_exceeded",
+        "processing_timeout",
+        "path_traversal",
+        "unsafe_symlink",
+        "special_file",
+        "unsafe_external_reference",
+        "external_entity_policy_violation",
+        "external_dtd_policy_violation",
+        "encrypted_archive",
+        "compression_bomb",
+        "type_mismatch",
+        "suspicious_structure",
+        "unauthorized_source",
+        "missing_provenance",
+        "integrity_failure",
+        "parser_failure",
+        "parser_resource_limit"
+      ]
     }
   }
 }
