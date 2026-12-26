@@ -2,10 +2,12 @@
 
 use hideeyesaw_domain::AuditLog;
 use hideeyesaw_vault::{
-    run_command, EncryptionConfig, KeyMaterial, MemoryKeyProvider, Vault, VaultCommand,
+    run_command, EncryptionConfig, KeyMaterial, KeyProvider, MemoryKeyProvider, Vault,
+    VaultCommand, VaultError,
 };
 use std::env;
 use std::io::{self, Read};
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -13,7 +15,7 @@ fn main() -> ExitCode {
     let mut args = env::args().skip(1).collect::<Vec<_>>();
     if args.is_empty() {
         eprintln!(
-            "usage: hideeyesaw-vault <vault-root> [--fixture-plaintext] <command-json-file|->"
+            "usage: hideeyesaw-vault <vault-root> [--fixture-plaintext | --key-file <path>] <command-json-file|->"
         );
         eprintln!("reads a VaultCommand JSON document and prints CommandResult JSON");
         return ExitCode::from(2);
@@ -23,6 +25,15 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("--fixture-plaintext") {
         fixture = true;
         args.remove(0);
+    }
+    let mut key_file = None;
+    if args.first().map(String::as_str) == Some("--key-file") {
+        args.remove(0);
+        if args.is_empty() {
+            eprintln!("--key-file needs a path");
+            return ExitCode::from(2);
+        }
+        key_file = Some(args.remove(0));
     }
     let input_path = args.first().map_or("-", String::as_str);
     let mut raw = String::new();
@@ -47,18 +58,20 @@ fn main() -> ExitCode {
     };
 
     let audit = AuditLog::new();
-    let keys = Arc::new(MemoryKeyProvider::new(
-        "cli-memory-key-ref",
-        KeyMaterial::random(),
-        1,
-    ));
+    let keys = match load_keys(key_file.as_deref(), fixture) {
+        Ok(keys) => Arc::new(keys),
+        Err(err) => {
+            eprintln!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     let result = match command {
         VaultCommand::InitializeVault { root: cmd_root } => {
             let enc = if fixture {
                 EncryptionConfig::synthetic_fixture_plaintext()
             } else {
-                EncryptionConfig::production_required("cli-memory-key-ref", "memory")
+                EncryptionConfig::production_required(keys.key_reference(), keys.name())
             };
             match Vault::initialize_vault(cmd_root, enc, keys, audit, 64 * 1024 * 1024) {
                 Ok(vault) => {
@@ -92,4 +105,20 @@ fn main() -> ExitCode {
         }
         Err(_) => ExitCode::FAILURE,
     }
+}
+
+fn load_keys(key_file: Option<&str>, fixture: bool) -> Result<MemoryKeyProvider, VaultError> {
+    if let Some(path) = key_file {
+        return MemoryKeyProvider::from_key_file(Path::new(path));
+    }
+    if !fixture {
+        eprintln!(
+            "warning: without --key-file the key lasts for this run only; encrypted content cannot be read back"
+        );
+    }
+    Ok(MemoryKeyProvider::new(
+        "cli-memory-key-ref",
+        KeyMaterial::random(),
+        1,
+    ))
 }

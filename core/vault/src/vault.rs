@@ -186,6 +186,12 @@ impl Vault {
         })
     }
 
+    /// Active encryption configuration (no key material).
+    #[must_use]
+    pub const fn encryption(&self) -> &EncryptionConfig {
+        &self.encryption
+    }
+
     /// Configure encryption (rejects silent downgrades).
     ///
     /// # Errors

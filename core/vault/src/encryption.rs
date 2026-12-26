@@ -10,6 +10,9 @@ use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use chrono::Utc;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::Path;
 use std::sync::Mutex;
 use zeroize::Zeroize;
 
@@ -98,6 +101,47 @@ impl MemoryKeyProvider {
             rotation_version,
             key: Mutex::new(key),
         }
+    }
+
+    /// Load a key from a private file holding 32 raw bytes or 64 hex digits.
+    ///
+    /// The key reference is a fingerprint of the key, so a vault can tell a wrong key file
+    /// from the right one before storing anything.
+    ///
+    /// # Errors
+    /// Returns [`VaultError::KeyUnavailable`] when the file is missing, malformed, not a
+    /// regular file, or accessible to other users.
+    pub fn from_key_file(path: &Path) -> Result<Self, VaultError> {
+        let unavailable = |detail: &str| VaultError::KeyUnavailable(format!("key file {detail}"));
+        let file = std::fs::File::open(path).map_err(|_| unavailable("cannot be opened"))?;
+        let meta = file
+            .metadata()
+            .map_err(|_| unavailable("cannot be inspected"))?;
+        if !meta.is_file() {
+            return Err(unavailable("is not a regular file"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                return Err(unavailable("is accessible to other users"));
+            }
+        }
+        let mut raw = Vec::new();
+        file.take(128)
+            .read_to_end(&mut raw)
+            .map_err(|_| unavailable("cannot be read"))?;
+        let bytes = if raw.len() == 32 {
+            raw
+        } else {
+            hex::decode(raw.trim_ascii()).map_err(|_| unavailable("is malformed"))?
+        };
+        let key = KeyMaterial::from_bytes(&bytes).map_err(|_| unavailable("is malformed"))?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"hideeyesaw-key-fingerprint-v1");
+        hasher.update(key.as_bytes());
+        let fingerprint = hex::encode(&hasher.finalize()[..8]);
+        Ok(Self::new(format!("key-file:{fingerprint}"), key, 1))
     }
 }
 
@@ -411,6 +455,26 @@ mod tests {
     fn unavailable_provider_fails_closed() {
         let provider = UnavailableKeyProvider::new("missing");
         assert!(encrypt_aead(&provider, b"x", b"aad").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_file_must_be_private_and_well_formed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.key");
+        let write = |bytes: &[u8], mode| {
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            MemoryKeyProvider::from_key_file(&path)
+        };
+        let raw = write(&[7; 32], 0o600).unwrap();
+        let text = write(format!("{}\n", "07".repeat(32)).as_bytes(), 0o600).unwrap();
+        let other = write(&[8; 32], 0o600).unwrap();
+        assert_eq!(raw.key_reference(), text.key_reference());
+        assert_ne!(raw.key_reference(), other.key_reference());
+        assert!(write(&[7; 32], 0o644).is_err());
+        assert!(write(b"short", 0o600).is_err());
     }
 
     #[test]
