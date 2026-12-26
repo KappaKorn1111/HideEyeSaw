@@ -32,8 +32,10 @@ jobs:
             core/policy core/orchestration core/reporting core/update-validation \
             console/src console/tests firmware/common virtual-hardware/scenarios \
             rules/custom schemas/artifact schemas/common schemas/evidence schemas/job \
-            scripts docs/architecture docs/intake docs/vault \
+            scripts docs/architecture docs/intake docs/vault docs/policy \
             schemas/intake-manifest schemas/intake-result \
+            schemas/authorization-request schemas/authorization-decision \
+            schemas/approval schemas/policy-decision-log \
             Cargo.toml package.json Makefile SECURITY.md ARCHITECTURE.md CONTRIBUTING.md README.md
           do
             echo "+ check $path"
@@ -260,12 +262,18 @@ jobs:
             docs/decisions/0006-domain-model.md \
             docs/decisions/0007-console-shell.md \
             docs/decisions/0008-local-evidence-vault.md \
+            docs/decisions/0009-artifact-intake.md \
+            docs/decisions/0010-policy-authorization.md \
             docs/domain/domain-model.md \
             docs/domain/schema-versioning.md \
             docs/domain/evidence-immutability.md \
             docs/vault/evidence-vault.md \
             docs/vault/encryption.md \
             docs/vault/chain-of-custody.md \
+            docs/policy/authorization.md \
+            docs/policy/approval-workflow.md \
+            docs/policy/ai-permissions.md \
+            docs/policy/decision-logs.md \
             docs/console/console-shell.md \
             docs/console/accessibility.md
           do

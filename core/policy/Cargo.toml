@@ -1,6 +1,6 @@
 [package]
 name = "hideeyesaw-policy"
-description = "HideEyeSaw Fortress gate evaluator and defensive policy enforcement"
+description = "HideEyeSaw policy authorization engine and Fortress gate evaluator"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,10 +8,23 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "hideeyesaw-policy"
+path = "src/bin/hideeyesaw_policy.rs"
+
 [dependencies]
+hideeyesaw-domain = { path = "../domain" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

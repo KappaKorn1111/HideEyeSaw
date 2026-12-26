@@ -7,3 +7,4 @@ export * from "./canonical";
 export * from "./evidence";
 export * from "./vault";
 export * from "./intake";
+export * from "./policy";

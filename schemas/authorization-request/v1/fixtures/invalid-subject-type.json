@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "request_id": "018f1a2b-3c4d-7000-8000-0000000000aa",
+  "subject_id": "analyst-1",
+  "subject_type": "robot",
+  "action": "evidence.read",
+  "resource_id": "018f1a2b-3c4d-7000-8000-0000000000bb",
+  "resource_type": "evidence",
+  "purpose": "case review",
+  "requested_at": "2024-06-01T12:00:00Z",
+  "request_nonce": "nonce-1",
+  "correlation_id": "corr-1",
+  "requested_scope": [
+    "case:c1"
+  ]
+}

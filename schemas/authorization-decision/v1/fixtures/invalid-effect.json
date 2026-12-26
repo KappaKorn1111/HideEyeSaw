@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "decision_id": "018f1a2b-3c4d-7000-8000-0000000000cc",
+  "request_id": "018f1a2b-3c4d-7000-8000-0000000000aa",
+  "effect": "bypass",
+  "reason_code": "no_matching_policy",
+  "matched_policy_ids": [],
+  "policy_versions": [],
+  "obligations": [],
+  "approval_required": false,
+  "decision_timestamp": "2024-06-01T12:00:01Z",
+  "evaluation_duration_us": 12,
+  "redacted_context_summary": "default deny",
+  "failure_code": "no_matching_policy",
+  "security_audit_event": false
+}

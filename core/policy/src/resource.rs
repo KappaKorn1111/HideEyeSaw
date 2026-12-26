@@ -1,0 +1,146 @@
+//! Trusted server-side resource attributes for authorization.
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Protected resource type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceType {
+    /// User resource.
+    User,
+    /// Case resource.
+    Case,
+    /// Evidence resource.
+    Evidence,
+    /// Job resource.
+    Job,
+    /// Device resource.
+    Device,
+    /// Update resource.
+    Update,
+    /// Policy resource (administration).
+    Policy,
+    /// Decision log resource.
+    DecisionLog,
+}
+
+impl ResourceType {
+    /// Schema string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Case => "case",
+            Self::Evidence => "evidence",
+            Self::Job => "job",
+            Self::Device => "device",
+            Self::Update => "update",
+            Self::Policy => "policy",
+            Self::DecisionLog => "decision_log",
+        }
+    }
+
+    /// Parse resource type.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "user" => Some(Self::User),
+            "case" => Some(Self::Case),
+            "evidence" => Some(Self::Evidence),
+            "job" => Some(Self::Job),
+            "device" => Some(Self::Device),
+            "update" => Some(Self::Update),
+            "policy" => Some(Self::Policy),
+            "decision_log" => Some(Self::DecisionLog),
+            _ => None,
+        }
+    }
+}
+
+/// Resource attributes retrieved from trusted server-side sources only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResourceAttributes {
+    /// Resource identifier.
+    pub resource_id: String,
+    /// Resource type.
+    pub resource_type: ResourceType,
+    /// Owner reference.
+    pub owner_reference: Option<String>,
+    /// Classification label.
+    pub classification: Option<String>,
+    /// Lifecycle state.
+    pub lifecycle_state: String,
+    /// Related case id.
+    pub case_reference: Option<String>,
+    /// Related device id.
+    pub device_reference: Option<String>,
+    /// Provenance status.
+    pub provenance_status: Option<String>,
+    /// Integrity status.
+    pub integrity_status: Option<String>,
+    /// Quarantine status.
+    pub quarantine_status: Option<String>,
+    /// Sensitivity label.
+    pub sensitivity: Option<String>,
+    /// Creating actor.
+    pub created_by: Option<String>,
+    /// Created at.
+    pub created_at: DateTime<Utc>,
+    /// Updated at.
+    pub updated_at: DateTime<Utc>,
+    /// Extra trusted attributes.
+    #[serde(default)]
+    pub attributes: Map<String, Value>,
+}
+
+impl ResourceAttributes {
+    /// Canonical `type:id` selector form.
+    #[must_use]
+    pub fn selector(&self) -> String {
+        format!("{}:{}", self.resource_type.as_str(), self.resource_id)
+    }
+
+    /// Whether the resource is quarantined.
+    #[must_use]
+    pub fn is_quarantined(&self) -> bool {
+        self.quarantine_status
+            .as_deref()
+            .is_some_and(|s| s == "quarantined" || s == "pending" || s == "true")
+    }
+
+    /// Whether the resource is revoked.
+    #[must_use]
+    pub fn is_revoked(&self) -> bool {
+        self.lifecycle_state == "revoked"
+    }
+
+    /// Whether integrity is invalid.
+    #[must_use]
+    pub fn integrity_invalid(&self) -> bool {
+        self.integrity_status
+            .as_deref()
+            .is_some_and(|s| s == "invalid" || s == "failed" || s == "broken")
+    }
+
+    /// Whether evidence is sealed.
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
+        self.lifecycle_state == "sealed"
+    }
+
+    /// Deterministic resource state hash input (non-secret).
+    #[must_use]
+    pub fn state_fingerprint(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.resource_type.as_str(),
+            self.resource_id,
+            self.lifecycle_state,
+            self.integrity_status.as_deref().unwrap_or(""),
+            self.quarantine_status.as_deref().unwrap_or(""),
+            self.updated_at.to_rfc3339()
+        )
+    }
+}

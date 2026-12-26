@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:authorization-request:v1",
+  "title": "HideEyeSaw Authorization Request",
+  "description": "Normalized authorization request. Must not contain secrets or raw evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "request_id",
+    "subject_id",
+    "subject_type",
+    "action",
+    "resource_id",
+    "resource_type",
+    "purpose",
+    "requested_at",
+    "request_nonce",
+    "correlation_id"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "subject_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "subject_type": {
+      "type": "string",
+      "enum": [
+        "human_user",
+        "service_identity",
+        "scheduled_job",
+        "background_worker",
+        "ai_agent",
+        "system_process"
+      ]
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource_type": {
+      "type": "string",
+      "enum": [
+        "user",
+        "case",
+        "evidence",
+        "job",
+        "device",
+        "update",
+        "policy",
+        "decision_log"
+      ]
+    },
+    "purpose": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "requested_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "request_nonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "client_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "requested_scope": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "maxItems": 64
+    }
+  }
+}

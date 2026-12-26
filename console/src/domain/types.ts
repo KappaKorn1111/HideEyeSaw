@@ -342,30 +342,43 @@ export interface Job extends EntityEnvelope {
 export type PolicyType =
   | "access"
   | "evidence"
+  | "case"
+  | "job"
+  | "device"
   | "sandbox"
   | "update"
   | "build"
   | "export"
   | "retention"
-  | "ai_permission";
+  | "approval"
+  | "ai_permission"
+  | "administrative";
 
 export type PolicyEffect = "allow" | "deny" | "require_approval";
 
-export type PolicyLifecycle = "draft" | "active" | "expired" | "revoked" | "archived";
+export type PolicyLifecycle =
+  "draft" | "active" | "suspended" | "expired" | "revoked" | "archived";
 
+/** Policy SSOT: subject/resource are Prompt 07 selectors. */
 export interface Policy extends EntityEnvelope {
   readonly entity_type: "policy";
   readonly lifecycle_state: PolicyLifecycle;
   readonly policy_type: PolicyType;
+  /** Subject selector (Prompt 07 subject_selector). */
   readonly subject: string;
   readonly action: string;
+  /** Resource selector (Prompt 07 resource_selector). */
   readonly resource: string;
   readonly effect: PolicyEffect;
   readonly conditions: Readonly<Record<string, unknown>>;
   readonly priority: number;
   readonly version: string;
   readonly created_by: string;
+  readonly obligations?: readonly Readonly<Record<string, unknown>>[];
+  readonly approval_requirement?: Readonly<Record<string, unknown>>;
+  readonly valid_from?: Rfc3339Utc;
   readonly expires_at?: Rfc3339Utc;
+  readonly reason?: string;
 }
 
 export type DomainEntity =

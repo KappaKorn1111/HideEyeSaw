@@ -18,6 +18,8 @@ HideEyeSaw’s domain model is the single source of truth for entity shape, vali
 
 Supporting vault schemas (not parallel entity definitions): `chain-of-custody-event`, `vault-encryption`. See `docs/vault/` and ADR 0008.
 
+Supporting policy/authorization schemas (not parallel Policy redefinitions): `authorization-request`, `authorization-decision`, `approval`, `policy-decision-log`. See `docs/policy/` and ADR 0010. Policy `subject`/`resource` are selectors; optional additive fields include `obligations`, `approval_requirement`, `valid_from`, `reason`, and lifecycle `suspended`.
+
 ## Common fields
 
 Every entity includes:

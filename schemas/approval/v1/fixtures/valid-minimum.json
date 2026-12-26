@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0.0",
+  "approval_id": "018f1a2b-3c4d-7000-8000-0000000000dd",
+  "request_id": "018f1a2b-3c4d-7000-8000-0000000000aa",
+  "subject_id": "analyst-1",
+  "requested_action": "evidence.seal",
+  "resource_id": "018f1a2b-3c4d-7000-8000-0000000000bb",
+  "resource_state_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "requested_scope": [
+    "case:c1"
+  ],
+  "reason": "seal evidence",
+  "requested_at": "2024-06-01T12:00:00Z",
+  "expires_at": "2024-06-01T13:00:00Z",
+  "required_approver_type": "human_user",
+  "approver_ids": [],
+  "approval_state": "pending",
+  "policy_version": "1",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:00:00Z"
+}

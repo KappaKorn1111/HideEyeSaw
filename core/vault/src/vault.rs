@@ -24,7 +24,10 @@ use hideeyesaw_domain::{
     Artifact, ArtifactKind, ArtifactLifecycle, ArtifactSourceType, AuditEvent, AuditLog,
     AuditOutcome, EntityId, Evidence, Metadata, Sha256Hex, ARTIFACT_TYPE, SCHEMA_VERSION,
 };
-use hideeyesaw_policy::{evaluate_fortress, FortressContext};
+use hideeyesaw_policy::{
+    authorize_evidence_ingest, evaluate_fortress, AuthorizationServices, EnforcementPoint,
+    FortressContext,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -111,6 +114,8 @@ pub struct Vault {
     encryption: EncryptionConfig,
     audit: AuditLog,
     max_bytes: u64,
+    /// Server-side authorization services (deny-by-default evaluator).
+    auth: AuthorizationServices,
 }
 
 impl Vault {
@@ -136,6 +141,9 @@ impl Vault {
         let db_path = root.join("metadata").join("vault.db");
         let meta = MetadataStore::open(&db_path)?;
         meta.set_encryption_config(&encryption)?;
+        let auth = AuthorizationServices::new();
+        auth.install_baseline_lab_policies("vault-init")
+            .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
         let vault = Self {
             root,
             blobs,
@@ -144,6 +152,7 @@ impl Vault {
             encryption,
             audit,
             max_bytes,
+            auth,
         };
         vault.audit_allowed("vault.initialize", "system", Some("vault initialized"))?;
         Ok(vault)
@@ -175,6 +184,9 @@ impl Vault {
         if encryption_required(&encryption) {
             let _ = keys.obtain_key()?;
         }
+        let auth = AuthorizationServices::new();
+        auth.install_baseline_lab_policies("vault-open")
+            .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
         Ok(Self {
             root,
             blobs,
@@ -183,6 +195,7 @@ impl Vault {
             encryption,
             audit,
             max_bytes,
+            auth,
         })
     }
 
@@ -1350,6 +1363,17 @@ impl Vault {
         if !decision.allowed {
             return Err(VaultError::PolicyDenied(decision.reasons.join("; ")));
         }
+        // Server-side ABAC authorization (deny-by-default). Client UI checks are never authoritative.
+        authorize_evidence_ingest(
+            &self.auth,
+            &request.actor_id,
+            request.actor_type.as_str(),
+            &request.authorization_scope,
+            None,
+            "vault.ingest_artifact",
+            EnforcementPoint::Vault,
+        )
+        .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
         Ok(())
     }
 

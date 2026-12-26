@@ -1,213 +1,67 @@
-//! Fortress gate evaluator for HideEyeSaw defensive policy enforcement.
+//! HideEyeSaw policy authorization engine and Fortress gate evaluator.
+//!
+//! The authorization evaluator is deny-by-default, fail-closed, and always
+//! records an append-only policy decision log. Fortress gates remain available
+//! via [`evaluate_fortress`] for vault/update integrity checks.
 
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::module_name_repetitions,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::needless_pass_by_value,
+    clippy::unused_self,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    clippy::cast_possible_truncation,
+    clippy::items_after_statements,
+    clippy::manual_let_else,
+    clippy::redundant_closure_for_method_calls,
+    clippy::assigning_clones,
+    clippy::map_unwrap_or,
+    clippy::case_sensitive_file_extension_comparisons,
+    clippy::match_same_arms,
+    clippy::option_if_let_else
+)]
 
-/// Policy evaluation errors (unexpected evaluator failures).
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum PolicyError {
-    /// Evaluation input was incomplete.
-    #[error("incomplete policy context: {0}")]
-    IncompleteContext(String),
-}
+pub mod action;
+pub mod admin;
+pub mod ai_boundary;
+pub mod approval;
+pub mod bridge;
+pub mod commands;
+pub mod conditions;
+pub mod decision;
+pub mod decision_log;
+pub mod enforcement;
+pub mod error;
+pub mod evaluator;
+pub mod fortress;
+pub mod matcher;
+pub mod request;
+pub mod resource;
+pub mod store;
+pub mod subject;
 
-/// Fortress gate identifiers that can reject a change or action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FortressGate {
-    /// Unsigned firmware must be rejected.
-    UnsignedFirmware,
-    /// Invalid content hashes must be rejected.
-    InvalidHash,
-    /// Hardware-incompatible updates must be rejected.
-    IncompatibleHardware,
-    /// Failed rollback capability must be rejected.
-    FailedRollback,
-    /// Disabled sandbox isolation must be rejected.
-    DisabledSandboxIsolation,
-    /// AI self-approval of high-impact actions must be rejected.
-    AiSelfApproval,
-    /// Missing provenance must be rejected.
-    MissingProvenance,
-    /// Bypassed audit logging must be rejected.
-    BypassedAudit,
-    /// Prohibited offensive capabilities must be rejected.
-    ProhibitedCapability,
-}
-
-impl FortressGate {
-    /// Human-readable rejection reason.
-    #[must_use]
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::UnsignedFirmware => "unsigned firmware is forbidden",
-            Self::InvalidHash => "content hash is missing or invalid",
-            Self::IncompatibleHardware => "target hardware is incompatible",
-            Self::FailedRollback => "rollback capability is missing or failed",
-            Self::DisabledSandboxIsolation => "sandbox isolation is disabled",
-            Self::AiSelfApproval => "AI systems may not self-approve high-impact actions",
-            Self::MissingProvenance => "provenance metadata is required",
-            Self::BypassedAudit => "audit logging must not be bypassed",
-            Self::ProhibitedCapability => "prohibited capability detected",
-        }
-    }
-}
-
-/// Context evaluated by Fortress gates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FortressContext {
-    /// Firmware/update package is cryptographically signed.
-    pub firmware_signed: bool,
-    /// Content hash is present and valid.
-    pub hash_valid: bool,
-    /// Target hardware is compatible.
-    pub hardware_compatible: bool,
-    /// Rollback plan exists and last rollback test passed.
-    pub rollback_ready: bool,
-    /// Sandbox isolation is enabled for sample execution.
-    pub sandbox_isolation_enabled: bool,
-    /// A human (not AI) provided required approval.
-    pub human_approval_present: bool,
-    /// Whether the action is high-impact and therefore requires human approval.
-    pub high_impact_action: bool,
-    /// Provenance metadata is present.
-    pub provenance_present: bool,
-    /// Audit logging is enabled and not bypassed.
-    pub audit_enabled: bool,
-    /// Action requests a prohibited capability.
-    pub prohibited_capability_requested: bool,
-}
-
-/// Result of Fortress evaluation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FortressDecision {
-    /// Whether the action is allowed.
-    pub allowed: bool,
-    /// Gates that failed (empty when allowed).
-    pub rejected_by: Vec<FortressGate>,
-    /// Combined human-readable reasons.
-    pub reasons: Vec<String>,
-}
-
-/// Evaluate Fortress gates against a context.
-///
-/// # Errors
-/// Returns [`PolicyError`] only when the context itself is unusable.
-pub fn evaluate_fortress(context: &FortressContext) -> Result<FortressDecision, PolicyError> {
-    // Context is always structurally complete for this model; keep the Result
-    // for future extension and API stability.
-    let _ = context;
-    let mut rejected_by = Vec::new();
-
-    if !context.firmware_signed {
-        rejected_by.push(FortressGate::UnsignedFirmware);
-    }
-    if !context.hash_valid {
-        rejected_by.push(FortressGate::InvalidHash);
-    }
-    if !context.hardware_compatible {
-        rejected_by.push(FortressGate::IncompatibleHardware);
-    }
-    if !context.rollback_ready {
-        rejected_by.push(FortressGate::FailedRollback);
-    }
-    if !context.sandbox_isolation_enabled {
-        rejected_by.push(FortressGate::DisabledSandboxIsolation);
-    }
-    if context.high_impact_action && !context.human_approval_present {
-        rejected_by.push(FortressGate::AiSelfApproval);
-    }
-    if !context.provenance_present {
-        rejected_by.push(FortressGate::MissingProvenance);
-    }
-    if !context.audit_enabled {
-        rejected_by.push(FortressGate::BypassedAudit);
-    }
-    if context.prohibited_capability_requested {
-        rejected_by.push(FortressGate::ProhibitedCapability);
-    }
-
-    let reasons = rejected_by
-        .iter()
-        .map(|gate| gate.reason().to_string())
-        .collect();
-    Ok(FortressDecision {
-        allowed: rejected_by.is_empty(),
-        rejected_by,
-        reasons,
-    })
-}
-
-/// Convenience helper: deny unless every Fortress gate passes.
-#[must_use]
-pub fn is_allowed(context: &FortressContext) -> bool {
-    evaluate_fortress(context)
-        .map(|decision| decision.allowed)
-        .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn clean_context() -> FortressContext {
-        FortressContext {
-            firmware_signed: true,
-            hash_valid: true,
-            hardware_compatible: true,
-            rollback_ready: true,
-            sandbox_isolation_enabled: true,
-            human_approval_present: true,
-            high_impact_action: true,
-            provenance_present: true,
-            audit_enabled: true,
-            prohibited_capability_requested: false,
-        }
-    }
-
-    #[test]
-    fn allows_clean_context() {
-        let decision = evaluate_fortress(&clean_context()).unwrap();
-        assert!(decision.allowed);
-        assert!(decision.rejected_by.is_empty());
-    }
-
-    #[test]
-    fn rejects_unsigned_firmware() {
-        let mut ctx = clean_context();
-        ctx.firmware_signed = false;
-        let decision = evaluate_fortress(&ctx).unwrap();
-        assert!(!decision.allowed);
-        assert!(decision
-            .rejected_by
-            .contains(&FortressGate::UnsignedFirmware));
-    }
-
-    #[test]
-    fn rejects_ai_self_approval_on_high_impact() {
-        let mut ctx = clean_context();
-        ctx.human_approval_present = false;
-        let decision = evaluate_fortress(&ctx).unwrap();
-        assert!(decision.rejected_by.contains(&FortressGate::AiSelfApproval));
-    }
-
-    #[test]
-    fn rejects_prohibited_capability() {
-        let mut ctx = clean_context();
-        ctx.prohibited_capability_requested = true;
-        let decision = evaluate_fortress(&ctx).unwrap();
-        assert!(decision
-            .rejected_by
-            .contains(&FortressGate::ProhibitedCapability));
-    }
-
-    #[test]
-    fn rejects_multiple_gate_failures() {
-        let mut ctx = clean_context();
-        ctx.hash_valid = false;
-        ctx.audit_enabled = false;
-        ctx.sandbox_isolation_enabled = false;
-        let decision = evaluate_fortress(&ctx).unwrap();
-        assert_eq!(decision.rejected_by.len(), 3);
-    }
-}
+pub use action::{is_known_action, parse_action, Action};
+pub use admin::{
+    activate_policy, archive_policy, compare_policy_versions, create_policy, review_policy,
+    revoke_policy, rollback_policy_version, suspend_policy, validate_policy,
+};
+pub use approval::{ApprovalRecord, ApprovalState, ApprovalStore, ApproverType};
+pub use bridge::{authorize_evidence_ingest, subject_type_from_actor, AuthorizationServices};
+pub use commands::{run_command, CommandResult, PolicyCommand, PolicyRuntime};
+pub use decision::{AuthorizationDecision, DecisionEffect, ReasonCode};
+pub use decision_log::{DecisionLog, DecisionLogRecord, EnforcementPoint};
+pub use enforcement::{authorize_or_deny, deny_message, require_effect};
+pub use error::AuthError;
+pub use evaluator::AuthorizationEvaluator;
+pub use fortress::{
+    evaluate_fortress, is_allowed, FortressContext, FortressDecision, FortressGate, PolicyError,
+};
+pub use request::{AuthorizationRequest, EnvironmentContext};
+pub use resource::{ResourceAttributes, ResourceType};
+pub use store::{InMemoryPolicyStore, PolicyStore, SqlitePolicyStore};
+pub use subject::{AuthenticationContext, IdentityStatus, Subject, SubjectType};

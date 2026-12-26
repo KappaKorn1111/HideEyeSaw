@@ -18,6 +18,7 @@ use crate::types::{
 };
 use chrono::Utc;
 use hideeyesaw_domain::{AuditEvent, AuditLog, AuditOutcome};
+use hideeyesaw_policy::{authorize_evidence_ingest, AuthorizationServices, EnforcementPoint};
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -96,6 +97,20 @@ pub fn intake(
     if request.collection_method.trim().is_empty() {
         return Err(IntakeError::MissingField("collection_method"));
     }
+    // Server-side authorization (deny-by-default). UI/route hiding is never authoritative.
+    let auth = AuthorizationServices::new();
+    auth.install_baseline_lab_policies("intake")
+        .map_err(|err| IntakeError::Unauthorized(err.to_string()))?;
+    authorize_evidence_ingest(
+        &auth,
+        &request.authorization.actor_id,
+        "human",
+        &request.authorization.case_id,
+        Some(request.authorization.case_id.as_str()),
+        "intake.artifact",
+        EnforcementPoint::Intake,
+    )
+    .map_err(|err| IntakeError::Unauthorized(err.to_string()))?;
 
     lifecycle.transition(IntakeState::Preflight)?;
     audit_transition(

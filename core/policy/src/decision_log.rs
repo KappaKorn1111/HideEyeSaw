@@ -1,0 +1,547 @@
+//! Append-only, hash-chained policy decision log.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use chrono::{DateTime, Utc};
+use hideeyesaw_domain::{sha256_canonical, EntityId, SCHEMA_VERSION};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::decision::{AuthorizationDecision, DecisionEffect};
+use crate::error::AuthError;
+use crate::request::AuthorizationRequest;
+use crate::subject::SubjectType;
+
+/// Enforcement point that produced the decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnforcementPoint {
+    /// Operator console.
+    Console,
+    /// HTTP/API surface.
+    Api,
+    /// CLI.
+    Cli,
+    /// Background job.
+    BackgroundJob,
+    /// Scheduled job.
+    ScheduledJob,
+    /// Service-to-service.
+    Service,
+    /// AI agent path.
+    AiAgent,
+    /// Database-facing application service.
+    DatabaseService,
+    /// Update workflow.
+    UpdateWorkflow,
+    /// Evidence vault.
+    Vault,
+    /// Artifact intake.
+    Intake,
+    /// Policy engine internal / simulation.
+    PolicyEngine,
+}
+
+impl EnforcementPoint {
+    /// Schema string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::Api => "api",
+            Self::Cli => "cli",
+            Self::BackgroundJob => "background_job",
+            Self::ScheduledJob => "scheduled_job",
+            Self::Service => "service",
+            Self::AiAgent => "ai_agent",
+            Self::DatabaseService => "database_service",
+            Self::UpdateWorkflow => "update_workflow",
+            Self::Vault => "vault",
+            Self::Intake => "intake",
+            Self::PolicyEngine => "policy_engine",
+        }
+    }
+}
+
+/// One append-only decision log record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DecisionLogRecord {
+    /// Decision id.
+    pub decision_id: String,
+    /// Request id.
+    pub request_id: String,
+    /// Correlation id.
+    pub correlation_id: String,
+    /// Subject id.
+    pub subject_id: String,
+    /// Subject type.
+    pub subject_type: String,
+    /// Action string.
+    pub action: String,
+    /// Resource id.
+    pub resource_id: String,
+    /// Resource type.
+    pub resource_type: String,
+    /// Decision effect.
+    pub decision: DecisionEffect,
+    /// Reason code.
+    pub reason_code: String,
+    /// Matched policy ids.
+    pub matched_policy_ids: Vec<String>,
+    /// Policy versions.
+    pub policy_versions: Vec<String>,
+    /// Approval id.
+    pub approval_id: Option<String>,
+    /// Requested scope.
+    pub requested_scope: Vec<String>,
+    /// Evaluated at (UTC).
+    pub evaluated_at: DateTime<Utc>,
+    /// Evaluation duration microseconds.
+    pub evaluation_duration_us: u64,
+    /// Enforcement point.
+    pub enforcement_point: String,
+    /// Failure code.
+    pub failure_code: Option<String>,
+    /// Redacted context summary.
+    pub redacted_context_summary: String,
+    /// Previous log hash.
+    pub previous_log_hash: Option<String>,
+    /// This record hash.
+    pub decision_log_hash: String,
+    /// Schema version.
+    pub schema_version: String,
+}
+
+/// Query filter for decision logs.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionQuery {
+    /// Filter by subject id.
+    pub subject_id: Option<String>,
+    /// Filter by action.
+    pub action: Option<String>,
+    /// Filter by resource id.
+    pub resource_id: Option<String>,
+    /// Maximum records.
+    pub limit: usize,
+}
+
+/// Append-only decision log (memory and/or SQLite).
+#[derive(Clone)]
+pub struct DecisionLog {
+    inner: Arc<Mutex<DecisionLogInner>>,
+}
+
+struct DecisionLogInner {
+    records: Vec<DecisionLogRecord>,
+    conn: Option<Connection>,
+    archived: HashMap<String, Vec<DecisionLogRecord>>,
+}
+
+impl DecisionLog {
+    /// In-memory decision log.
+    #[must_use]
+    pub fn in_memory() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(DecisionLogInner {
+                records: Vec::new(),
+                conn: None,
+                archived: HashMap::new(),
+            })),
+        }
+    }
+
+    /// Open or create a SQLite-backed decision log (append-only triggers).
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self, AuthError> {
+        let conn = Connection::open(path.as_ref())
+            .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+        conn.execute_batch(
+            r"
+            CREATE TABLE IF NOT EXISTS decision_log (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                decision_id TEXT NOT NULL UNIQUE,
+                payload TEXT NOT NULL,
+                decision_log_hash TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS decision_log_no_update
+            BEFORE UPDATE ON decision_log
+            BEGIN
+                SELECT RAISE(ABORT, 'decision log is append-only');
+            END;
+            CREATE TRIGGER IF NOT EXISTS decision_log_no_delete
+            BEFORE DELETE ON decision_log
+            BEGIN
+                SELECT RAISE(ABORT, 'decision log is append-only');
+            END;
+            ",
+        )
+        .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+        let mut log = Self {
+            inner: Arc::new(Mutex::new(DecisionLogInner {
+                records: Vec::new(),
+                conn: Some(conn),
+                archived: HashMap::new(),
+            })),
+        };
+        log.reload_from_db()?;
+        Ok(log)
+    }
+
+    fn reload_from_db(&mut self) -> Result<(), AuthError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let payloads: Vec<String> = {
+            let Some(conn) = guard.conn.as_ref() else {
+                return Ok(());
+            };
+            let mut stmt = conn
+                .prepare("SELECT payload FROM decision_log ORDER BY seq ASC")
+                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row.map_err(|err| AuthError::DecisionLog(err.to_string()))?);
+            }
+            out
+        };
+        let mut records = Vec::new();
+        for payload in payloads {
+            let record: DecisionLogRecord = serde_json::from_str(&payload)
+                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+            records.push(record);
+        }
+        guard.records = records;
+        Ok(())
+    }
+
+    /// Record a decision (always, including denies and errors).
+    ///
+    /// # Errors
+    /// Returns persistence / hashing errors.
+    pub fn record_decision(
+        &self,
+        decision: &AuthorizationDecision,
+        request: &AuthorizationRequest,
+        enforcement_point: EnforcementPoint,
+    ) -> Result<DecisionLogRecord, AuthError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let previous_log_hash = guard.records.last().map(|r| r.decision_log_hash.clone());
+        let mut record = DecisionLogRecord {
+            decision_id: decision.decision_id.clone(),
+            request_id: decision.request_id.clone(),
+            correlation_id: request.correlation_id.clone(),
+            subject_id: request.subject.subject_id.clone(),
+            subject_type: request.subject.subject_type.as_str().to_string(),
+            action: request.action.as_str().to_string(),
+            resource_id: request.resource.resource_id.clone(),
+            resource_type: request.resource.resource_type.as_str().to_string(),
+            decision: decision.effect,
+            reason_code: decision.reason_code.as_str().to_string(),
+            matched_policy_ids: decision.matched_policy_ids.clone(),
+            policy_versions: decision.policy_versions.clone(),
+            approval_id: decision.approval_id.clone(),
+            requested_scope: request.requested_scope.clone(),
+            evaluated_at: decision.decision_timestamp,
+            evaluation_duration_us: decision.evaluation_duration_us,
+            enforcement_point: enforcement_point.as_str().to_string(),
+            failure_code: decision.failure_code.clone(),
+            redacted_context_summary: redact_summary(&decision.redacted_context_summary),
+            previous_log_hash: previous_log_hash.clone(),
+            decision_log_hash: String::new(),
+            schema_version: SCHEMA_VERSION.to_string(),
+        };
+        record.decision_log_hash = hash_record(&record, previous_log_hash.as_deref())?;
+
+        if let Some(conn) = guard.conn.as_ref() {
+            let payload = serde_json::to_string(&record)
+                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+            conn.execute(
+                "INSERT INTO decision_log (decision_id, payload, decision_log_hash) VALUES (?1, ?2, ?3)",
+                params![record.decision_id, payload, record.decision_log_hash],
+            )
+            .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+        }
+        guard.records.push(record.clone());
+        Ok(record)
+    }
+
+    /// Validate hash chain integrity.
+    ///
+    /// # Errors
+    /// Returns when tampering is detected.
+    pub fn validate_decision_log(&self) -> Result<bool, AuthError> {
+        let report = self.detect_log_tampering()?;
+        Ok(report.valid)
+    }
+
+    /// Detect tampering / chain breaks.
+    ///
+    /// # Errors
+    /// Returns lock/serialization errors.
+    pub fn detect_log_tampering(&self) -> Result<TamperReport, AuthError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let mut previous: Option<String> = None;
+        for (idx, record) in guard.records.iter().enumerate() {
+            if record.previous_log_hash != previous {
+                return Ok(TamperReport {
+                    valid: false,
+                    break_index: Some(idx),
+                    message: format!("previous_log_hash mismatch at {idx}"),
+                });
+            }
+            let expected = hash_record(record, previous.as_deref())?;
+            if expected != record.decision_log_hash {
+                return Ok(TamperReport {
+                    valid: false,
+                    break_index: Some(idx),
+                    message: format!("decision_log_hash mismatch at {idx}"),
+                });
+            }
+            previous = Some(record.decision_log_hash.clone());
+        }
+        Ok(TamperReport {
+            valid: true,
+            break_index: None,
+            message: "ok".into(),
+        })
+    }
+
+    /// Query decisions (redacted records).
+    ///
+    /// # Errors
+    /// Returns lock errors.
+    pub fn query_decisions(
+        &self,
+        query: &DecisionQuery,
+    ) -> Result<Vec<DecisionLogRecord>, AuthError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let limit = if query.limit == 0 { 100 } else { query.limit };
+        let out: Vec<_> = guard
+            .records
+            .iter()
+            .rev()
+            .filter(|r| {
+                query.subject_id.as_ref().is_none_or(|s| s == &r.subject_id)
+                    && query.action.as_ref().is_none_or(|a| a == &r.action)
+                    && query
+                        .resource_id
+                        .as_ref()
+                        .is_none_or(|id| id == &r.resource_id)
+            })
+            .take(limit)
+            .cloned()
+            .collect();
+        Ok(out)
+    }
+
+    /// Export decision log (authorized callers only — enforce externally).
+    ///
+    /// # Errors
+    /// Returns serialization errors.
+    pub fn export_decision_log(&self) -> Result<Value, AuthError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        Ok(json!({
+            "schema_version": SCHEMA_VERSION,
+            "count": guard.records.len(),
+            "records": guard.records,
+        }))
+    }
+
+    /// Archive a snapshot under a label without deleting live records.
+    ///
+    /// # Errors
+    /// Returns lock errors.
+    pub fn archive_decision_log(&self, label: impl Into<String>) -> Result<usize, AuthError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let label = label.into();
+        let snapshot = guard.records.clone();
+        let count = snapshot.len();
+        guard.archived.insert(label, snapshot);
+        Ok(count)
+    }
+
+    /// Number of records.
+    ///
+    /// # Errors
+    /// Returns lock errors.
+    pub fn len(&self) -> Result<usize, AuthError> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        Ok(guard.records.len())
+    }
+
+    /// Whether the log has no records.
+    ///
+    /// # Errors
+    /// Returns lock errors.
+    pub fn is_empty(&self) -> Result<bool, AuthError> {
+        Ok(self.len()? == 0)
+    }
+}
+
+/// Tamper detection report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TamperReport {
+    /// Whether the chain is valid.
+    pub valid: bool,
+    /// First break index.
+    pub break_index: Option<usize>,
+    /// Message.
+    pub message: String,
+}
+
+fn hash_record(record: &DecisionLogRecord, previous: Option<&str>) -> Result<String, AuthError> {
+    let preimage = json!({
+        "decision_id": record.decision_id,
+        "request_id": record.request_id,
+        "correlation_id": record.correlation_id,
+        "subject_id": record.subject_id,
+        "subject_type": record.subject_type,
+        "action": record.action,
+        "resource_id": record.resource_id,
+        "resource_type": record.resource_type,
+        "decision": record.decision.as_str(),
+        "reason_code": record.reason_code,
+        "matched_policy_ids": record.matched_policy_ids,
+        "policy_versions": record.policy_versions,
+        "approval_id": record.approval_id,
+        "requested_scope": record.requested_scope,
+        "evaluated_at": record.evaluated_at,
+        "evaluation_duration_us": record.evaluation_duration_us,
+        "enforcement_point": record.enforcement_point,
+        "failure_code": record.failure_code,
+        "redacted_context_summary": record.redacted_context_summary,
+        "previous_log_hash": previous,
+        "schema_version": record.schema_version,
+    });
+    sha256_canonical(&preimage)
+        .map(|h| h.to_string())
+        .map_err(|err| AuthError::Serialization(err.to_string()))
+}
+
+fn redact_summary(summary: &str) -> String {
+    let mut out = summary.to_string();
+    for needle in ["password", "token", "private_key", "secret", "api_key"] {
+        if out.to_ascii_lowercase().contains(needle) {
+            out = "[redacted]".into();
+            break;
+        }
+    }
+    if out.len() > 512 {
+        out.truncate(512);
+    }
+    out
+}
+
+/// Helper to build a synthetic subject type string.
+#[must_use]
+pub fn subject_type_str(st: SubjectType) -> &'static str {
+    st.as_str()
+}
+
+/// Allocate a new decision id.
+#[must_use]
+pub fn new_decision_id() -> String {
+    EntityId::new_v7().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::action::Action;
+    use crate::decision::{AuthorizationDecision, ReasonCode};
+    use crate::resource::{ResourceAttributes, ResourceType};
+    use crate::subject::{AuthenticationContext, IdentityStatus, Subject, SubjectType};
+    use serde_json::Map;
+
+    fn sample_request() -> AuthorizationRequest {
+        AuthorizationRequest {
+            request_id: "req-1".into(),
+            subject: Subject {
+                subject_id: "u1".into(),
+                subject_type: SubjectType::HumanUser,
+                identity_status: IdentityStatus::Active,
+                attributes: Map::new(),
+                authentication_context: AuthenticationContext {
+                    authentication_strength: "mfa".into(),
+                    session_id: Some("s".into()),
+                    authenticated_at: Utc::now(),
+                    method: "test".into(),
+                },
+                authorization_scope: vec![],
+                effective_permissions: vec![],
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+            action: Action::EvidenceRead,
+            resource: ResourceAttributes {
+                resource_id: "e1".into(),
+                resource_type: ResourceType::Evidence,
+                owner_reference: None,
+                classification: None,
+                lifecycle_state: "validated".into(),
+                case_reference: None,
+                device_reference: None,
+                provenance_status: None,
+                integrity_status: Some("valid".into()),
+                quarantine_status: None,
+                sensitivity: None,
+                created_by: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                attributes: Map::new(),
+            },
+            environment: crate::request::EnvironmentContext::default(),
+            purpose: "read".into(),
+            requested_at: Utc::now(),
+            request_nonce: "n".into(),
+            client_reference: None,
+            correlation_id: "corr".into(),
+            requested_scope: vec![],
+            bypass_attempt: false,
+        }
+    }
+
+    #[test]
+    fn hash_chain_detects_tamper() {
+        let log = DecisionLog::in_memory();
+        let req = sample_request();
+        let decision =
+            AuthorizationDecision::denied("d1", "req-1", ReasonCode::NoMatchingPolicy, "deny", 1);
+        log.record_decision(&decision, &req, EnforcementPoint::Cli)
+            .unwrap();
+        assert!(log.validate_decision_log().unwrap());
+        {
+            let mut guard = log.inner.lock().unwrap();
+            guard.records[0].reason_code = "tampered".into();
+        }
+        let report = log.detect_log_tampering().unwrap();
+        assert!(!report.valid);
+    }
+}

@@ -25,7 +25,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 - **detection** — rule pre-validation, evidence-linked results
 - **timeline** — normalize, deterministic sort, correlate
 - **scoring** — Prompt 01 priority/confidence formula
-- **policy** — Fortress gate evaluator
+- **policy** — deny-by-default ABAC authorization engine, human approvals, decision logs, plus Fortress gate evaluator
 - **orchestration** — operating loop + approval state machine
 - **reporting** — facts / inferences / uncertainty / AI-assisted labels
 - **update-validation** — SWUpdate signature/hash/hardware/rollback contract
@@ -84,13 +84,19 @@ AI systems may:
 
 - Propose detections, code changes, firmware patches, and report language
 - Assist analysts inside the console/workflows
+- Request additional permissions and human approval
 
 AI systems may **not**:
 
-- Approve high-impact actions
-- Sign updates
-- Disable Fortress gates
-- Bypass audit or provenance requirements
+- Grant or modify their own permissions, roles, or scopes
+- Approve high-impact actions (or any approval request)
+- Sign updates or access private signing keys
+- Install updates without authorized human approval
+- Disable Fortress gates, audit logging, or default-deny
+- Bypass the authorization evaluator or provenance requirements
+- Export protected evidence without human approval
+
+See `docs/policy/ai-permissions.md` and ADR 0010.
 
 ## Human Approval Points
 
