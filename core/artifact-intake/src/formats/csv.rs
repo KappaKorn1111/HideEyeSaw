@@ -1,60 +1,68 @@
 //! Safe CSV intake — formulas treated as data; neutralization only on export.
 
+use super::{check_file_size, ParseContext, ParseOutcome, RecordLog, WarningLog};
 use crate::error::{IntakeError, QuarantineReason};
-use crate::formats::{ParseContext, ParseOutcome};
-use crate::manifest::IntakeManifest;
-use crate::types::ValidationStatus;
-use csv::{ReaderBuilder, StringRecord};
+use crate::manifest::{mark_inferred, IntakeManifest};
+use csv::ReaderBuilder;
 use serde_json::{json, Map, Value};
 
-/// Detect a delimiter from a sample, preferring caller config then heuristics.
+const DELIMITERS: [u8; 4] = [b',', b';', b'\t', b'|'];
+
+/// Choose a delimiter from the first lines, ignoring delimiters inside quotes.
+///
+/// Falls back to a comma when no candidate occurs, as in a single-column file.
 #[must_use]
-pub fn detect_delimiter(sample: &[u8], configured: Option<u8>) -> u8 {
-    if let Some(d) = configured {
-        return d;
-    }
-    let text = String::from_utf8_lossy(&sample[..sample.len().min(4096)]);
-    let mut counts = [(b',', 0_u32), (b';', 0), (b'\t', 0), (b'|', 0)];
-    for line in text.lines().take(10) {
-        for (delim, count) in &mut counts {
-            *count = count.saturating_add(line.bytes().filter(|b| b == delim).count() as u32);
+pub fn detect_delimiter(sample: &[u8]) -> u8 {
+    let mut counts = [0_u32; DELIMITERS.len()];
+    let mut quoted = false;
+    let mut lines = 0;
+    for byte in sample.iter().take(4_096) {
+        match byte {
+            b'"' => quoted = !quoted,
+            b'\n' if !quoted => {
+                lines += 1;
+                if lines == 10 {
+                    break;
+                }
+            }
+            _ if !quoted => {
+                if let Some(index) = DELIMITERS.iter().position(|d| d == byte) {
+                    counts[index] += 1;
+                }
+            }
+            _ => {}
         }
     }
-    counts
-        .into_iter()
-        .max_by_key(|(_, c)| *c)
-        .map_or(b',', |(d, _)| d)
+    let mut best = 0;
+    for index in 1..counts.len() {
+        if counts[index] > counts[best] {
+            best = index;
+        }
+    }
+    DELIMITERS[best]
 }
 
 /// Whether a field looks formula-like for spreadsheet export neutralization.
 ///
-/// A leading `-` is formula-like only when not a legitimate negative number.
+/// A leading `-` is formula-like only when the field is not a plain negative number.
 #[must_use]
 pub fn is_formula_like(value: &str) -> bool {
-    let trimmed = value.trim_start();
-    let Some(first) = trimmed.chars().next() else {
-        return false;
-    };
-    match first {
-        '=' | '+' | '@' => true,
-        '-' => {
-            // Legitimate negative number: -123 or -123.45
-            let rest = &trimmed[1..];
-            if rest.is_empty() {
-                return true;
-            }
-            !rest
-                .chars()
-                .all(|c| c.is_ascii_digit() || c == '.' || c == ',')
-                || rest.starts_with('.') && rest[1..].chars().any(|c| !c.is_ascii_digit())
-                || {
-                    // If it contains letters or formula operators beyond a number, treat as formula-like.
-                    rest.chars()
-                        .any(|c| c.is_ascii_alphabetic() || c == '(' || c == '+')
-                }
-        }
+    if value.starts_with(['\t', '\r']) {
+        return true;
+    }
+    let trimmed = value.trim();
+    match trimmed.chars().next() {
+        Some('=' | '+' | '@') => true,
+        Some('-') => !is_negative_number(trimmed),
         _ => false,
     }
+}
+
+fn is_negative_number(text: &str) -> bool {
+    text.strip_prefix('-').is_some_and(|rest| {
+        rest.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+            && rest.replace(',', "").parse::<f64>().is_ok()
+    })
 }
 
 /// Neutralize a formula-like value for display/export only (never mutates raw evidence).
@@ -77,187 +85,158 @@ pub fn parse_csv(
     ctx: &ParseContext<'_>,
     configured_delimiter: Option<u8>,
 ) -> Result<ParseOutcome, IntakeError> {
-    let mut warnings = Vec::new();
-    if bytes.len() as u64 > ctx.limits.max_file_size_bytes {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::SizeLimitExceeded,
-            "CSV exceeds max_file_size_bytes",
-            "max_file_size_bytes",
-        ));
-    }
+    check_file_size(bytes, ctx.limits)?;
+    let mut warnings = WarningLog::default();
     if std::str::from_utf8(bytes).is_err() {
         return Err(IntakeError::quarantine(
             QuarantineReason::InvalidEncoding,
             "CSV content is not valid UTF-8",
         ));
     }
+    let (body, encoding) = bytes
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .map_or((bytes, "utf-8"), |rest| (rest, "utf-8-bom"));
+    let delimiter = match configured_delimiter {
+        Some(d) if !d.is_ascii() || matches!(d, b'"' | b'\r' | b'\n' | 0) => {
+            return Err(IntakeError::Malformed(
+                "invalid CSV delimiter setting".into(),
+            ))
+        }
+        Some(d) => d,
+        None => detect_delimiter(body),
+    };
+    let stray_quotes = check_quoting(body, delimiter)?;
+    if stray_quotes > 0 {
+        warnings.push(format!(
+            "{stray_quotes} unquoted fields contain a quote character"
+        ));
+    }
 
-    let delimiter = detect_delimiter(bytes, configured_delimiter);
-    preflight_csv_quotes(bytes)?;
     let mut reader = ReaderBuilder::new()
         .delimiter(delimiter)
         .flexible(true)
-        .quoting(true)
-        .from_reader(bytes);
+        .has_headers(false)
+        .from_reader(body);
+    let limits = ctx.limits;
+    let mut columns: Vec<String> = Vec::new();
+    let mut rows = 0_u32;
+    let mut formulas = 0_u64;
+    let mut negatives = 0_u64;
+    let mut records = RecordLog::new(*ctx);
 
-    let headers = reader
-        .headers()
-        .map_err(|err| {
-            IntakeError::quarantine(
-                QuarantineReason::MalformedCsv,
-                format!("CSV header error: {err}"),
-            )
-        })?
-        .clone();
-
-    if headers.len() > ctx.limits.max_csv_column_count as usize {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::EntryLimitExceeded,
-            "CSV columns exceed max_csv_column_count",
-            "max_csv_column_count",
-        ));
-    }
-
-    let expected_cols = headers.len();
-    let mut row_count = 0_u32;
-    let mut formula_count = 0_u32;
-    let mut negative_numeric_count = 0_u32;
-    let mut records: Vec<Map<String, Value>> = Vec::new();
-
-    for result in reader.records() {
-        let record: StringRecord = result.map_err(|err| {
-            let msg = err.to_string();
-            if msg.contains("quote") || msg.contains("UTF") {
-                IntakeError::quarantine(
-                    QuarantineReason::MalformedCsv,
-                    format!("CSV malformed row: {msg}"),
-                )
-            } else {
-                IntakeError::quarantine(
-                    QuarantineReason::MalformedCsv,
-                    format!("CSV parse error: {msg}"),
-                )
-            }
-        })?;
-        row_count = row_count.saturating_add(1);
-        if row_count > ctx.limits.max_csv_row_count {
-            return Err(IntakeError::quarantine_rule(
+    for (index, row) in reader.records().enumerate() {
+        ctx.guard.check_time()?;
+        let row = row.map_err(|_| malformed(format!("CSV row {index} could not be read")))?;
+        if row.len() > limits.max_csv_column_count as usize {
+            return Err(limit(
                 QuarantineReason::EntryLimitExceeded,
-                "CSV rows exceed max_csv_row_count",
-                "max_csv_row_count",
-            ));
-        }
-        if record.len() > ctx.limits.max_csv_column_count as usize {
-            return Err(IntakeError::quarantine_rule(
-                QuarantineReason::EntryLimitExceeded,
-                "CSV row columns exceed max_csv_column_count",
                 "max_csv_column_count",
             ));
         }
-        if expected_cols > 0 && record.len() != expected_cols {
-            warnings.push(format!(
-                "inconsistent column count at row {row_count}: expected {expected_cols}, got {}",
-                record.len()
+        if row
+            .iter()
+            .any(|f| f.len() > limits.max_csv_field_length as usize)
+        {
+            return Err(limit(
+                QuarantineReason::SizeLimitExceeded,
+                "max_csv_field_length",
             ));
         }
-        let mut row_map = Map::new();
-        for (idx, field) in record.iter().enumerate() {
-            if field.len() > ctx.limits.max_csv_field_length as usize {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::SizeLimitExceeded,
-                    format!("CSV field length exceeded at row {row_count} col {idx}"),
-                    "max_csv_field_length",
-                ));
-            }
+        for field in &row {
             if is_formula_like(field) {
-                formula_count = formula_count.saturating_add(1);
-            } else if field.trim_start().starts_with('-')
-                && field
-                    .trim()
-                    .chars()
-                    .skip(1)
-                    .all(|c| c.is_ascii_digit() || c == '.')
-            {
-                negative_numeric_count = negative_numeric_count.saturating_add(1);
+                formulas += 1;
+            } else if is_negative_number(field.trim()) {
+                negatives += 1;
             }
-            let key = headers
-                .get(idx)
-                .map_or_else(|| format!("col_{idx}"), str::to_string);
-            // Store raw field value — never mutate evidence for formula safety.
-            row_map.insert(key, Value::String(field.to_string()));
         }
-        if (records.len() as u32) < ctx.limits.max_manifest_entry_count.min(256) {
-            records.push(row_map);
+        if index == 0 {
+            columns = row.iter().map(str::to_string).collect();
+            continue;
         }
+        rows += 1;
+        if rows > limits.max_csv_row_count {
+            return Err(limit(
+                QuarantineReason::EntryLimitExceeded,
+                "max_csv_row_count",
+            ));
+        }
+        if row.len() != columns.len() {
+            warnings.push(format!(
+                "inconsistent column count at row {rows}: expected {}, got {}",
+                columns.len(),
+                row.len()
+            ));
+        }
+        let cost = 256 + row.iter().map(|f| f.len() + 32).sum::<usize>();
+        let record = Map::from_iter([
+            ("row".into(), json!(rows)),
+            ("fields".into(), row.iter().collect::<Value>()),
+        ]);
+        records.push(record, cost)?;
     }
-
-    if formula_count > 0 {
+    if formulas > 0 {
         warnings.push(format!(
-            "{formula_count} formula-like field(s) preserved as data; neutralize only on export"
+            "{formulas} formula-like fields preserved as data; neutralize only on export"
         ));
     }
 
-    manifest.format_metadata.insert(
-        "delimiter".into(),
-        Value::String((delimiter as char).to_string()),
-    );
-    manifest
-        .format_metadata
-        .insert("encoding".into(), Value::String("utf-8".into()));
-    manifest
-        .format_metadata
-        .insert("row_count".into(), json!(row_count));
-    manifest
-        .format_metadata
-        .insert("column_count".into(), json!(expected_cols as u64));
-    manifest
-        .format_metadata
-        .insert("formula_like_fields".into(), json!(formula_count));
-    manifest.format_metadata.insert(
-        "legitimate_negative_numeric_fields".into(),
-        json!(negative_numeric_count),
-    );
-    manifest
-        .format_metadata
-        .insert("raw_evidence_mutated".into(), Value::Bool(false));
-    manifest.format_metadata.insert(
-        "export_neutralization".into(),
-        Value::String("prefix_single_quote_when_formula_like".into()),
-    );
-    manifest.validation_status = if warnings.is_empty() {
-        ValidationStatus::Passed
-    } else {
-        ValidationStatus::PassedWithWarnings
-    };
-    manifest.warnings.append(&mut warnings.clone());
+    let meta = &mut manifest.format_metadata;
+    meta.insert("delimiter".into(), json!(char::from(delimiter).to_string()));
+    meta.insert("encoding".into(), json!(encoding));
+    meta.insert("row_count".into(), json!(rows));
+    meta.insert("column_count".into(), json!(columns.len()));
+    meta.insert("columns".into(), json!(columns));
+    meta.insert("formula_like_fields".into(), json!(formulas));
+    meta.insert("negative_numeric_fields".into(), json!(negatives));
+    // Nothing in a CSV file declares its header row.
+    mark_inferred(meta, "columns");
+    if configured_delimiter.is_none() {
+        mark_inferred(meta, "delimiter");
+    }
+    let records = records.finish(&mut warnings);
     Ok(ParseOutcome {
         manifest,
         records,
-        warnings,
+        warnings: warnings.finish(),
     })
 }
 
-/// Reject unclosed quoted fields before the streaming CSV reader can soft-accept them.
-fn preflight_csv_quotes(bytes: &[u8]) -> Result<(), IntakeError> {
-    let text = std::str::from_utf8(bytes).map_err(|_| {
-        IntakeError::quarantine(QuarantineReason::InvalidEncoding, "CSV UTF-8 preflight")
-    })?;
-    let mut in_quotes = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            if in_quotes && chars.peek() == Some(&'"') {
-                chars.next(); // escaped quote
-            } else {
-                in_quotes = !in_quotes;
+/// Reject quoting the `csv` reader would silently accept; returns stray-quote count.
+fn check_quoting(bytes: &[u8], delimiter: u8) -> Result<u64, IntakeError> {
+    enum At {
+        FieldStart,
+        Unquoted { stray: bool },
+        Quoted,
+        AfterQuote,
+    }
+    let mut at = At::FieldStart;
+    let mut stray_fields = 0;
+    for &byte in bytes {
+        let ends_field = byte == delimiter || matches!(byte, b'\r' | b'\n');
+        at = match at {
+            At::Quoted if byte == b'"' => At::AfterQuote,
+            At::Quoted => At::Quoted,
+            At::AfterQuote | At::FieldStart if byte == b'"' => At::Quoted,
+            _ if ends_field => At::FieldStart,
+            At::AfterQuote => return Err(malformed("text after a closing CSV quote")),
+            At::Unquoted { stray: false } if byte == b'"' => {
+                stray_fields += 1;
+                At::Unquoted { stray: true }
             }
-        }
+            At::Unquoted { stray } => At::Unquoted { stray },
+            At::FieldStart => At::Unquoted { stray: false },
+        };
     }
-    if in_quotes {
-        return Err(IntakeError::quarantine(
-            QuarantineReason::MalformedCsv,
-            "unclosed quoted CSV field",
-        ));
+    if matches!(at, At::Quoted) {
+        return Err(malformed("unclosed quoted CSV field"));
     }
-    Ok(())
+    Ok(stray_fields)
+}
+
+fn malformed(detail: impl Into<String>) -> IntakeError {
+    IntakeError::quarantine(QuarantineReason::MalformedCsv, detail)
+}
+
+fn limit(reason: QuarantineReason, rule: &str) -> IntakeError {
+    IntakeError::quarantine_rule(reason, format!("CSV exceeds {rule}"), rule)
 }

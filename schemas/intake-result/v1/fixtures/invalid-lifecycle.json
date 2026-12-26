@@ -5,6 +5,7 @@
   "source_type": "bytes",
   "detected_media_type": "application/json",
   "measured_size": 2,
+  "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
   "intake_timestamp": "2024-06-01T12:00:00Z",
   "parser_used": "hideeyesaw-json",
   "validation_status": "passed",
@@ -15,5 +16,8 @@
   "provenance": {
     "source": "synthetic-lab",
     "method": "fixture-load"
-  }
+  },
+  "artifact_id": "018f1a2b-3c4d-7000-8000-000000000203",
+  "manifest_reference": "018f1a2b-3c4d-7000-8000-000000000101",
+  "chain_of_custody_reference": "custody://018f1a2b-3c4d-7000-8000-000000000201"
 }

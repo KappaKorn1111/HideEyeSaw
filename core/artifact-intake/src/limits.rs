@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// Limits are always enforced. There is no undocumented environment variable
 /// that disables them globally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub struct IntakeLimits {
     /// Maximum individual file size in bytes.
     pub max_file_size_bytes: u64,
@@ -55,9 +55,9 @@ pub struct IntakeLimits {
     pub max_manifest_entry_count: u32,
     /// Maximum processing time in seconds.
     pub max_processing_time_seconds: u64,
-    /// Soft memory ceiling in bytes for parser working sets.
+    /// Ceiling on accounted memory: loaded content plus retained normalized data.
     pub max_memory_bytes: u64,
-    /// Maximum concurrent intake jobs (enforced by callers/orchestration).
+    /// Maximum concurrent intake jobs sharing one workspace.
     pub max_concurrent_intake_jobs: u32,
     /// Maximum temporary storage usage in bytes.
     pub max_temporary_storage_bytes: u64,
@@ -103,40 +103,6 @@ impl IntakeLimits {
             max_concurrent_intake_jobs: 4,
             max_temporary_storage_bytes: 512 * 1024 * 1024,
             max_zip_entry_uncompressed_bytes: 64 * 1024 * 1024,
-        }
-    }
-
-    /// Tight limits for unit tests (deterministic, fast failure).
-    #[must_use]
-    pub const fn test_tight() -> Self {
-        Self {
-            max_file_size_bytes: 16_384,
-            max_total_intake_size_bytes: 32_768,
-            max_zip_archive_size_bytes: 8_192,
-            max_zip_entry_count: 8,
-            max_zip_uncompressed_size_bytes: 16_384,
-            max_zip_compression_ratio: 10,
-            max_zip_path_depth: 4,
-            max_directory_recursion_depth: 4,
-            max_directory_file_count: 8,
-            max_json_nesting_depth: 4,
-            max_json_object_key_count: 16,
-            max_json_array_length: 16,
-            max_json_string_length: 256,
-            max_xml_nesting_depth: 4,
-            max_xml_element_count: 32,
-            max_xml_attribute_count: 8,
-            max_xml_text_node_size: 256,
-            max_csv_row_count: 16,
-            max_csv_column_count: 8,
-            max_csv_field_length: 128,
-            max_evtx_record_count: 16,
-            max_manifest_entry_count: 32,
-            max_processing_time_seconds: 5,
-            max_memory_bytes: 4 * 1024 * 1024,
-            max_concurrent_intake_jobs: 2,
-            max_temporary_storage_bytes: 4 * 1024 * 1024,
-            max_zip_entry_uncompressed_bytes: 4_096,
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{EntityId, Metadata, Sha256Hex, SCHEMA_VERSION};
+use hideeyesaw_policy::SubjectType;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -197,6 +198,18 @@ pub enum ActorType {
     Migration,
     /// AI agent.
     AiAgent,
+}
+
+impl From<SubjectType> for ActorType {
+    fn from(subject_type: SubjectType) -> Self {
+        match subject_type {
+            SubjectType::HumanUser => Self::Human,
+            SubjectType::AiAgent => Self::AiAgent,
+            SubjectType::BackgroundWorker => Self::Job,
+            SubjectType::SystemProcess => Self::System,
+            SubjectType::ServiceIdentity | SubjectType::ScheduledJob => Self::Service,
+        }
+    }
 }
 
 impl ActorType {

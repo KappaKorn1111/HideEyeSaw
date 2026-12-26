@@ -28,7 +28,7 @@ use hideeyesaw_domain::{
 use hideeyesaw_policy::{
     content_scope, evaluate_fortress, require_allow, Action, AuthorizationServices, Caller,
     DecisionEffect, EnforcementPoint, FortressContext, ReasonCode, ResourceAttributes,
-    ResourceType, Subject, SubjectType,
+    ResourceType, Subject,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -201,6 +201,12 @@ impl Vault {
             max_bytes,
             auth,
         })
+    }
+
+    /// Active encryption configuration (no key material).
+    #[must_use]
+    pub const fn encryption(&self) -> &EncryptionConfig {
+        &self.encryption
     }
 
     /// Configure encryption (rejects silent downgrades).
@@ -504,7 +510,7 @@ impl Vault {
             ChainEventType::Imported,
             Some(artifact_id),
             None,
-            actor_type(&actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             now,
             "artifact imported into vault",
@@ -626,7 +632,7 @@ impl Vault {
             ChainEventType::Imported,
             Some(artifact_id),
             None,
-            actor_type(actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             now,
             "duplicate import attempt",
@@ -815,7 +821,7 @@ impl Vault {
                 ChainEventType::IntegrityCheckPassed,
                 Some(artifact_id),
                 None,
-                actor_type(&actor),
+                actor.subject_type.into(),
                 &actor.subject_id,
                 now,
                 "integrity verification passed",
@@ -848,7 +854,7 @@ impl Vault {
                 ChainEventType::IntegrityCheckFailed,
                 Some(artifact_id),
                 None,
-                actor_type(&actor),
+                actor.subject_type.into(),
                 &actor.subject_id,
                 now,
                 "integrity verification failed",
@@ -930,7 +936,7 @@ impl Vault {
                 ChainEventType::RetrievalFailed,
                 Some(artifact_id),
                 None,
-                actor_type(&actor),
+                actor.subject_type.into(),
                 &actor.subject_id,
                 Utc::now(),
                 "retrieval blocked for quarantined/rejected artifact",
@@ -980,7 +986,7 @@ impl Vault {
             ChainEventType::Accessed,
             Some(artifact_id),
             None,
-            actor_type(actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             Utc::now(),
             "artifact content retrieved",
@@ -1115,7 +1121,7 @@ impl Vault {
             event_type,
             artifact_id,
             evidence_id,
-            actor_type(&actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             Utc::now(),
             reason,
@@ -1161,7 +1167,7 @@ impl Vault {
             ChainEventType::Sealed,
             Some(artifact_id),
             Some(sealed.id),
-            actor_type(&actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             Utc::now(),
             "evidence sealed",
@@ -1244,7 +1250,7 @@ impl Vault {
             ChainEventType::Exported,
             Some(artifact_id),
             None,
-            actor_type(&actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             Utc::now(),
             justification,
@@ -1289,7 +1295,7 @@ impl Vault {
             ChainEventType::Archived,
             Some(artifact_id),
             None,
-            actor_type(&actor),
+            actor.subject_type.into(),
             &actor.subject_id,
             Utc::now(),
             "archived",
@@ -1785,16 +1791,6 @@ fn case_of(authorization_scope: &str) -> &str {
 
 fn is_sealed(evidence: &Evidence) -> bool {
     evidence.lifecycle_state == EvidenceLifecycle::Sealed || evidence.sealed_at.is_some()
-}
-
-const fn actor_type(subject: &Subject) -> ActorType {
-    match subject.subject_type {
-        SubjectType::HumanUser => ActorType::Human,
-        SubjectType::AiAgent => ActorType::AiAgent,
-        SubjectType::BackgroundWorker => ActorType::Job,
-        SubjectType::SystemProcess => ActorType::System,
-        _ => ActorType::Service,
-    }
 }
 
 const fn event_permission(event_type: ChainEventType) -> Action {

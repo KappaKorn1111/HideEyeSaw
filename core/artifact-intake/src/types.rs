@@ -3,6 +3,7 @@
 use crate::error::QuarantineReason;
 use crate::lifecycle::IntakeState;
 use chrono::{DateTime, Utc};
+use hideeyesaw_policy::Caller;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -18,6 +19,19 @@ pub enum SourceType {
     Directory,
     /// Inline bytes (tests / small synthetic fixtures only).
     Bytes,
+}
+
+impl SourceType {
+    /// Wire string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Archive => "archive",
+            Self::Directory => "directory",
+            Self::Bytes => "bytes",
+        }
+    }
 }
 
 /// Detected / declared media classification for routing.
@@ -136,7 +150,8 @@ pub struct AuthorizationScope {
     /// Approval held for this intake, when a policy required one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
-    /// Authorized root path for directory intake (canonical intent).
+    /// Root that every filesystem source must lie under. Required unless content is inline.
+    #[serde(default)]
     pub authorized_root: Option<String>,
     /// Whether encrypted archives are explicitly authorized.
     #[serde(default)]
@@ -144,6 +159,15 @@ pub struct AuthorizationScope {
 }
 
 impl AuthorizationScope {
+    /// Who is asking, for the policy engine.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        Caller {
+            actor_id: self.actor_id.clone(),
+            approval_id: self.approval_id.clone(),
+        }
+    }
+
     /// Validate non-empty required fields.
     ///
     /// # Errors
@@ -189,18 +213,21 @@ pub struct IntakeRequest {
 /// Structured intake result returned by every operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntakeResult {
+    /// Schema version.
+    pub schema_version: String,
     /// Intake request id (UUIDv7).
     pub intake_request_id: String,
-    /// Artifact id when accepted (or quarantined with integrity).
+    /// Artifact id, only when accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_id: Option<String>,
-    /// Source reference (may be redacted for display).
+    /// Source reference as requested.
     pub source_reference: String,
     /// Source type.
     pub source_type: SourceType,
     /// Detected media type.
     pub detected_media_type: String,
     /// Declared media type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_media_type: Option<String>,
     /// Measured size.
     pub measured_size: u64,
@@ -235,7 +262,7 @@ pub struct IntakeResult {
     /// Chain-of-custody reference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain_of_custody_reference: Option<String>,
-    /// Quarantine id when quarantined.
+    /// Quarantine id, only when content was quarantined.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quarantine_id: Option<String>,
 }

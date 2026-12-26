@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:intake-quarantine-report:v1",
+  "title": "HideEyeSaw Intake Quarantine Report",
+  "description": "Every quarantined object and its review status. Contains no quarantined content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "generated_at",
+    "pending_count",
+    "accepted_after_review_count",
+    "rejected_count",
+    "records"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "generated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "pending_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "accepted_after_review_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rejected_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "records": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema_version",
+          "quarantine_id",
+          "intake_request_id",
+          "case_id",
+          "original_source_reference",
+          "sha256",
+          "size_bytes",
+          "detected_type",
+          "quarantine_reason",
+          "timestamp",
+          "actor_id",
+          "review_status",
+          "content_relative_path",
+          "audit_event_id"
+        ],
+        "properties": {
+          "schema_version": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+          },
+          "quarantine_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "intake_request_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "case_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "original_source_reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "sha256": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "detected_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "quarantine_reason": {
+            "$ref": "urn:hideeyesaw:schema:intake-manifest:v1#/$defs/quarantineReason"
+          },
+          "triggered_rule": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "timestamp": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+          },
+          "actor_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "parent_artifact_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "review_status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted_after_review",
+              "rejected"
+            ]
+          },
+          "content_relative_path": {
+            "type": "string",
+            "pattern": "^(pending|accepted-after-review|rejected)/[0-9a-f-]{36}\\.bin$"
+          },
+          "audit_event_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "reviewed_by": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "review_justification": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "if": {
+          "properties": {
+            "review_status": {
+              "const": "pending"
+            }
+          }
+        },
+        "then": {
+          "not": {
+            "required": [
+              "reviewed_by"
+            ]
+          }
+        },
+        "else": {
+          "required": [
+            "reviewed_by",
+            "review_justification"
+          ]
+        }
+      }
+    }
+  }
+}

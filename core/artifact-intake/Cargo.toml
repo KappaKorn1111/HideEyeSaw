@@ -14,8 +14,8 @@ path = "src/bin/hideeyesaw_intake.rs"
 
 [dependencies]
 hideeyesaw-domain = { path = "../domain" }
-hideeyesaw-vault = { path = "../vault" }
 hideeyesaw-policy = { path = "../policy" }
+hideeyesaw-vault = { path = "../vault" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -27,9 +27,11 @@ tempfile = { workspace = true }
 csv = { workspace = true }
 quick-xml = { workspace = true }
 zip = { workspace = true }
-libc = { workspace = true }
+rustix = { workspace = true }
+crc32fast = { workspace = true }
 
 [dev-dependencies]
+rusqlite = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

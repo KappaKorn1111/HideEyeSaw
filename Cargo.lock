@@ -325,13 +325,15 @@ name = "hideeyesaw-artifact-intake"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "crc32fast",
  "csv",
  "hex",
  "hideeyesaw-domain",
  "hideeyesaw-policy",
  "hideeyesaw-vault",
- "libc",
  "quick-xml",
+ "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

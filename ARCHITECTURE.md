@@ -35,7 +35,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 ```text
 Artifact bytes / archive / directory + authorization
   -> artifact-intake (detect, hash, limit, parse-as-data, manifest)
-  -> quarantine (unsupported/suspicious) OR accepted path
+  -> quarantine (read but refused) OR rejected (never read safely) OR accepted path
   -> vault ingest (stream sha256, CAS store, encrypt-at-rest, CoC)
   -> domain Artifact validation
   -> evidence (seal + audit)

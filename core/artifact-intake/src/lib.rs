@@ -29,9 +29,11 @@
 )]
 
 pub mod commands;
+pub mod custody;
 pub mod detect;
 pub mod error;
 pub mod formats;
+pub mod guard;
 pub mod hash;
 pub mod legacy;
 pub mod lifecycle;
@@ -40,6 +42,7 @@ pub mod manifest;
 pub mod path_safety;
 pub mod pipeline;
 pub mod quarantine;
+pub mod source;
 pub mod types;
 pub mod vault_bridge;
 
@@ -53,9 +56,9 @@ pub use manifest::{
     base_manifest, IntakeManifest, ManifestBuilder, ManifestChildEntry, ManifestKind,
 };
 pub use path_safety::normalize_relative;
-pub use pipeline::{intake, intake_with_recovery, IntakeBundle, IntakeConfig};
+pub use pipeline::{authorization_database, intake, IntakeBundle, IntakeConfig};
 pub use quarantine::{
-    list_quarantine, reject_quarantine, release_quarantine, QuarantineRecord, QuarantineStore,
+    QuarantineRecord, QuarantineReport, QuarantineRequest, QuarantineStore, ReviewAuthorization,
     ReviewStatus,
 };
 pub use types::*;
