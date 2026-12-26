@@ -215,6 +215,31 @@ impl ApprovalStore {
             .ok_or_else(|| AuthError::Approval(format!("approval not found: {approval_id}")))
     }
 
+    /// Run `apply` on a record while holding the store lock. State changes made
+    /// before an error are kept, so a failed attempt can close the request.
+    fn update<T>(
+        &self,
+        approval_id: &str,
+        now: DateTime<Utc>,
+        apply: impl FnOnce(&mut ApprovalRecord) -> Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| AuthError::Approval("approval store lock poisoned".into()))?;
+        let record = guard
+            .get_mut(approval_id)
+            .ok_or_else(|| AuthError::Approval(format!("approval not found: {approval_id}")))?;
+        if now >= record.expires_at && record.is_open() {
+            record.approval_state = ApprovalState::Expired;
+            record.updated_at = now;
+        }
+        if record.approval_state == ApprovalState::Expired {
+            return Err(AuthError::Approval("approval expired".into()));
+        }
+        apply(record)
+    }
+
     /// Approve an approval request.
     ///
     /// # Errors
@@ -227,65 +252,28 @@ impl ApprovalStore {
         now: DateTime<Utc>,
         decision_reason: impl Into<String>,
     ) -> Result<ApprovalRecord, AuthError> {
-        let mut record = self.get(approval_id)?;
-        self.refresh_expiry(&mut record, now)?;
-        if record.approval_state == ApprovalState::Rejected {
-            return Err(AuthError::Approval(
-                "rejected approval cannot be reused".into(),
-            ));
-        }
-        if !matches!(
-            record.approval_state,
-            ApprovalState::Pending | ApprovalState::Requested | ApprovalState::Approved
-        ) {
-            return Err(AuthError::Approval(format!(
-                "approval not pending: {}",
-                record.approval_state.as_str()
-            )));
-        }
-        if approver_id == record.subject_id {
-            record.approval_state = ApprovalState::Failed;
+        self.update(approval_id, now, |record| {
+            record.check_approver(approver_id, approver_type, now)?;
+            if record.approver_ids.iter().any(|id| id == approver_id) {
+                return Err(AuthError::Approval(
+                    "duplicate approver on the same request".into(),
+                ));
+            }
+            record.approver_ids.push(approver_id.to_string());
             record.updated_at = now;
-            self.insert(record.clone())?;
-            return Err(AuthError::Approval("self-approval is forbidden".into()));
-        }
-        if approver_type.is_ai_agent() {
-            record.approval_state = ApprovalState::Failed;
-            record.updated_at = now;
-            self.insert(record.clone())?;
-            return Err(AuthError::Approval(
-                "AI agent cannot approve any request".into(),
-            ));
-        }
-        if record.required_approver_type == ApproverType::HumanUser
-            && !approver_type.may_approve_human_actions()
-        {
-            return Err(AuthError::Approval(
-                "service identity cannot approve a human-only action".into(),
-            ));
-        }
-        if record.approver_ids.contains(&approver_id.to_string()) {
-            return Err(AuthError::Approval(
-                "duplicate approver on the same request".into(),
-            ));
-        }
-        record.approver_ids.push(approver_id.to_string());
-        record.updated_at = now;
-        if record.approver_ids.len() as u32 >= record.required_approver_count {
-            record.approval_state = ApprovalState::Approved;
-            record.decision_timestamp = Some(now);
-            record.decision_reason = Some(decision_reason.into());
-        } else {
-            record.approval_state = ApprovalState::Pending;
-        }
-        self.insert(record.clone())?;
-        Ok(record)
+            if record.approver_ids.len() as u32 >= record.required_approver_count {
+                record.approval_state = ApprovalState::Approved;
+                record.decision_timestamp = Some(now);
+                record.decision_reason = Some(decision_reason.into());
+            }
+            Ok(record.clone())
+        })
     }
 
-    /// Reject an approval.
+    /// Reject an approval request.
     ///
     /// # Errors
-    /// Returns store errors.
+    /// Fail closed on the same approver rules as [`Self::approve`].
     pub fn reject(
         &self,
         approval_id: &str,
@@ -294,27 +282,43 @@ impl ApprovalStore {
         now: DateTime<Utc>,
         decision_reason: impl Into<String>,
     ) -> Result<ApprovalRecord, AuthError> {
-        if approver_type.is_ai_agent() {
-            return Err(AuthError::Approval(
-                "AI agent cannot approve or reject as approver".into(),
-            ));
-        }
-        let mut record = self.get(approval_id)?;
-        if approver_id == record.subject_id {
-            return Err(AuthError::Approval(
-                "self-rejection as approval path is forbidden".into(),
-            ));
-        }
-        record.approval_state = ApprovalState::Rejected;
-        record.decision_timestamp = Some(now);
-        record.decision_reason = Some(decision_reason.into());
-        record.approver_ids.push(approver_id.to_string());
-        record.updated_at = now;
-        self.insert(record.clone())?;
-        Ok(record)
+        self.update(approval_id, now, |record| {
+            record.check_approver(approver_id, approver_type, now)?;
+            record.approval_state = ApprovalState::Rejected;
+            record.decision_timestamp = Some(now);
+            record.decision_reason = Some(decision_reason.into());
+            record.approver_ids.push(approver_id.to_string());
+            record.updated_at = now;
+            Ok(record.clone())
+        })
     }
 
-    /// Validate that an approval matches the exact current request and is usable.
+    /// Cancel an open approval request. Only its requester may cancel it.
+    ///
+    /// # Errors
+    /// Returns when the caller is not the requester or the request is closed.
+    pub fn cancel(
+        &self,
+        approval_id: &str,
+        requester_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ApprovalRecord, AuthError> {
+        self.update(approval_id, now, |record| {
+            if record.subject_id != requester_id {
+                return Err(AuthError::Approval(
+                    "only the requester can cancel an approval request".into(),
+                ));
+            }
+            if !record.is_open() {
+                return Err(record.not_pending());
+            }
+            record.approval_state = ApprovalState::Cancelled;
+            record.updated_at = now;
+            Ok(record.clone())
+        })
+    }
+
+    /// Check that an approval is usable for exactly this request.
     ///
     /// # Errors
     /// Returns structured approval failures (caller maps to reason codes).
@@ -324,115 +328,116 @@ impl ApprovalStore {
         request: &AuthorizationRequest,
         now: DateTime<Utc>,
     ) -> Result<ApprovalRecord, AuthError> {
-        let mut record = self.get(approval_id)?;
-        self.refresh_expiry(&mut record, now)?;
-        if record.consumed && !record.reuse_allowed {
-            return Err(AuthError::Approval("approval already used".into()));
-        }
-        if record.approval_state == ApprovalState::Expired {
-            return Err(AuthError::Approval("approval expired".into()));
-        }
-        if record.approval_state == ApprovalState::Rejected {
+        self.update(approval_id, now, |record| {
+            record.check_binding(request)?;
+            Ok(record.clone())
+        })
+    }
+
+    /// Validate and consume an approval as one step.
+    ///
+    /// # Errors
+    /// Returns structured approval failures, including prior use.
+    pub fn consume_for_request(
+        &self,
+        approval_id: &str,
+        request: &AuthorizationRequest,
+        now: DateTime<Utc>,
+    ) -> Result<ApprovalRecord, AuthError> {
+        self.update(approval_id, now, |record| {
+            record.check_binding(request)?;
+            record.consumed = true;
+            if !record.reuse_allowed {
+                record.approval_state = ApprovalState::Executed;
+            }
+            record.updated_at = now;
+            Ok(record.clone())
+        })
+    }
+}
+
+impl ApprovalRecord {
+    const fn is_open(&self) -> bool {
+        matches!(
+            self.approval_state,
+            ApprovalState::Pending | ApprovalState::Requested | ApprovalState::Approved
+        )
+    }
+
+    fn not_pending(&self) -> AuthError {
+        AuthError::Approval(format!(
+            "approval not pending: {}",
+            self.approval_state.as_str()
+        ))
+    }
+
+    fn check_approver(
+        &mut self,
+        approver_id: &str,
+        approver_type: SubjectType,
+        now: DateTime<Utc>,
+    ) -> Result<(), AuthError> {
+        if self.approval_state == ApprovalState::Rejected {
             return Err(AuthError::Approval(
                 "rejected approval cannot be reused".into(),
             ));
         }
-        if !record.approval_state.is_usable() {
-            return Err(AuthError::Approval(format!(
-                "approval not approved: {}",
-                record.approval_state.as_str()
-            )));
+        if !matches!(
+            self.approval_state,
+            ApprovalState::Pending | ApprovalState::Requested
+        ) {
+            return Err(self.not_pending());
         }
-        if record.request_id != request.request_id && record.request_nonce != request.request_nonce
+        let forbidden = if approver_id == self.subject_id {
+            Some("self-approval is forbidden")
+        } else if approver_type.is_ai_agent() {
+            Some("AI agent cannot approve any request")
+        } else {
+            None
+        };
+        if let Some(message) = forbidden {
+            self.approval_state = ApprovalState::Failed;
+            self.updated_at = now;
+            return Err(AuthError::Approval(message.into()));
+        }
+        if self.required_approver_type == ApproverType::HumanUser
+            && !approver_type.may_approve_human_actions()
         {
-            // Exact request binding: either same request_id or (legacy) same nonce+action+resource
-            // — Prompt 07 requires exact request binding; enforce request_id OR full tuple.
-        }
-        if record.request_id != request.request_id {
             return Err(AuthError::Approval(
-                "approval does not match request_id".into(),
+                "service identity cannot approve a human-only action".into(),
             ));
         }
-        if record.requested_action != request.action.as_str() {
-            return Err(AuthError::Approval(
-                "approval action mismatch (changed action invalidates approval)".into(),
-            ));
-        }
-        if record.resource_id != request.resource.resource_id {
-            return Err(AuthError::Approval("approval resource mismatch".into()));
-        }
-        let state_hash = hash_resource_state(request)?;
-        if record.resource_state_hash != state_hash {
-            return Err(AuthError::Approval(
-                "resource state changed; approval invalidated".into(),
-            ));
-        }
-        if record.requested_scope != request.requested_scope {
-            return Err(AuthError::Approval(
-                "requested scope changed; approval invalidated".into(),
-            ));
-        }
-        if record.subject_id != request.subject.subject_id {
-            return Err(AuthError::Approval(
-                "approval is not transferable between subjects".into(),
-            ));
-        }
-        Ok(record)
+        Ok(())
     }
 
-    /// Mark approval executed (single-use).
-    ///
-    /// # Errors
-    /// Returns when not usable.
-    pub fn mark_executed(
-        &self,
-        approval_id: &str,
-        now: DateTime<Utc>,
-    ) -> Result<ApprovalRecord, AuthError> {
-        let mut record = self.get(approval_id)?;
-        if !record.approval_state.is_usable() && record.approval_state != ApprovalState::Executed {
-            return Err(AuthError::Approval("approval not executable".into()));
+    fn check_binding(&self, request: &AuthorizationRequest) -> Result<(), AuthError> {
+        let fail = |message: &str| Err(AuthError::Approval(message.into()));
+        if self.consumed && !self.reuse_allowed {
+            return fail("approval already used");
         }
-        if record.consumed && !record.reuse_allowed {
-            return Err(AuthError::Approval("approval already used".into()));
+        if self.approval_state == ApprovalState::Rejected {
+            return fail("rejected approval cannot be reused");
         }
-        record.consumed = true;
-        if !record.reuse_allowed {
-            record.approval_state = ApprovalState::Executed;
+        if !self.approval_state.is_usable() {
+            return fail("approval not approved");
         }
-        record.updated_at = now;
-        self.insert(record.clone())?;
-        Ok(record)
-    }
-
-    fn refresh_expiry(
-        &self,
-        record: &mut ApprovalRecord,
-        now: DateTime<Utc>,
-    ) -> Result<(), AuthError> {
-        if now >= record.expires_at
-            && matches!(
-                record.approval_state,
-                ApprovalState::Pending | ApprovalState::Requested | ApprovalState::Approved
-            )
-            && !(record.approval_state == ApprovalState::Approved && record.consumed)
-        {
-            // Approved but past expiry cannot be used.
-            if record.approval_state == ApprovalState::Approved && now >= record.expires_at {
-                record.approval_state = ApprovalState::Expired;
-                record.updated_at = now;
-                self.insert(record.clone())?;
-                return Err(AuthError::Approval("approval expired".into()));
-            }
-            if matches!(
-                record.approval_state,
-                ApprovalState::Pending | ApprovalState::Requested
-            ) {
-                record.approval_state = ApprovalState::Expired;
-                record.updated_at = now;
-                self.insert(record.clone())?;
-                return Err(AuthError::Approval("approval expired".into()));
-            }
+        if self.request_id != request.request_id {
+            return fail("approval request mismatch");
+        }
+        if self.subject_id != request.subject.subject_id {
+            return fail("approval is not transferable between subjects");
+        }
+        if self.requested_action != request.action.as_str() {
+            return fail("approval action mismatch");
+        }
+        if self.resource_id != request.resource.resource_id {
+            return fail("approval resource mismatch");
+        }
+        if self.requested_scope != request.requested_scope {
+            return fail("requested scope changed; approval invalidated");
+        }
+        if self.resource_state_hash != hash_resource_state(request)? {
+            return fail("resource state changed; approval invalidated");
         }
         Ok(())
     }

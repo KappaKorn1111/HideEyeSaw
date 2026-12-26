@@ -1,12 +1,12 @@
 //! Append-only, hash-chained policy decision log.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{sha256_canonical, EntityId, SCHEMA_VERSION};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -135,9 +135,32 @@ pub struct DecisionLog {
 }
 
 struct DecisionLogInner {
+    /// Used only when there is no connection; otherwise the database is read.
     records: Vec<DecisionLogRecord>,
     conn: Option<Connection>,
     archived: HashMap<String, Vec<DecisionLogRecord>>,
+    nonces: HashSet<(String, String)>,
+}
+
+impl DecisionLogInner {
+    fn load(&self) -> Result<Vec<DecisionLogRecord>, AuthError> {
+        let Some(conn) = &self.conn else {
+            return Ok(self.records.clone());
+        };
+        let mut stmt = conn
+            .prepare("SELECT payload FROM decision_log ORDER BY seq ASC")
+            .map_err(log_error)?;
+        let payloads = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(log_error)?;
+        payloads
+            .map(|payload| serde_json::from_str(&payload.map_err(log_error)?).map_err(log_error))
+            .collect()
+    }
+}
+
+fn log_error(err: impl std::fmt::Display) -> AuthError {
+    AuthError::DecisionLog(err.to_string())
 }
 
 impl DecisionLog {
@@ -149,6 +172,7 @@ impl DecisionLog {
                 records: Vec::new(),
                 conn: None,
                 archived: HashMap::new(),
+                nonces: HashSet::new(),
             })),
         }
     }
@@ -160,6 +184,8 @@ impl DecisionLog {
     pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self, AuthError> {
         let conn = Connection::open(path.as_ref())
             .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(log_error)?;
         conn.execute_batch(
             r"
             CREATE TABLE IF NOT EXISTS decision_log (
@@ -168,6 +194,26 @@ impl DecisionLog {
                 payload TEXT NOT NULL,
                 decision_log_hash TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS used_nonces (
+                subject_id TEXT NOT NULL,
+                nonce TEXT NOT NULL,
+                PRIMARY KEY (subject_id, nonce)
+            );
+            CREATE TABLE IF NOT EXISTS decision_log_archive (
+                label TEXT PRIMARY KEY NOT NULL,
+                archived_at TEXT NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS decision_log_archive_no_update
+            BEFORE UPDATE ON decision_log_archive
+            BEGIN
+                SELECT RAISE(ABORT, 'decision log archive is append-only');
+            END;
+            CREATE TRIGGER IF NOT EXISTS decision_log_archive_no_delete
+            BEFORE DELETE ON decision_log_archive
+            BEGIN
+                SELECT RAISE(ABORT, 'decision log archive is append-only');
+            END;
             CREATE TRIGGER IF NOT EXISTS decision_log_no_update
             BEFORE UPDATE ON decision_log
             BEGIN
@@ -181,46 +227,43 @@ impl DecisionLog {
             ",
         )
         .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-        let mut log = Self {
+        let log = Self {
             inner: Arc::new(Mutex::new(DecisionLogInner {
                 records: Vec::new(),
                 conn: Some(conn),
                 archived: HashMap::new(),
+                nonces: HashSet::new(),
             })),
         };
-        log.reload_from_db()?;
+        if !log.validate_decision_log()? {
+            return Err(AuthError::DecisionLog(
+                "existing decision log failed integrity validation".into(),
+            ));
+        }
         Ok(log)
     }
 
-    fn reload_from_db(&mut self) -> Result<(), AuthError> {
+    /// Claim a request nonce for a subject. Returns false if it was used before.
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub fn claim_nonce(&self, subject_id: &str, nonce: &str) -> Result<bool, AuthError> {
         let mut guard = self
             .inner
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
-        let payloads: Vec<String> = {
-            let Some(conn) = guard.conn.as_ref() else {
-                return Ok(());
-            };
-            let mut stmt = conn
-                .prepare("SELECT payload FROM decision_log ORDER BY seq ASC")
-                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-            let mut out = Vec::new();
-            for row in rows {
-                out.push(row.map_err(|err| AuthError::DecisionLog(err.to_string()))?);
-            }
-            out
-        };
-        let mut records = Vec::new();
-        for payload in payloads {
-            let record: DecisionLogRecord = serde_json::from_str(&payload)
-                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-            records.push(record);
+        if let Some(conn) = &guard.conn {
+            let inserted = conn
+                .execute(
+                    "INSERT OR IGNORE INTO used_nonces (subject_id, nonce) VALUES (?1, ?2)",
+                    params![subject_id, nonce],
+                )
+                .map_err(log_error)?;
+            return Ok(inserted == 1);
         }
-        guard.records = records;
-        Ok(())
+        Ok(guard
+            .nonces
+            .insert((subject_id.to_string(), nonce.to_string())))
     }
 
     /// Record a decision (always, including denies and errors).
@@ -237,7 +280,6 @@ impl DecisionLog {
             .inner
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
-        let previous_log_hash = guard.records.last().map(|r| r.decision_log_hash.clone());
         let mut record = DecisionLogRecord {
             decision_id: decision.decision_id.clone(),
             request_id: decision.request_id.clone(),
@@ -258,22 +300,37 @@ impl DecisionLog {
             enforcement_point: enforcement_point.as_str().to_string(),
             failure_code: decision.failure_code.clone(),
             redacted_context_summary: redact_summary(&decision.redacted_context_summary),
-            previous_log_hash: previous_log_hash.clone(),
+            previous_log_hash: None,
             decision_log_hash: String::new(),
             schema_version: SCHEMA_VERSION.to_string(),
         };
-        record.decision_log_hash = hash_record(&record, previous_log_hash.as_deref())?;
-
-        if let Some(conn) = guard.conn.as_ref() {
-            let payload = serde_json::to_string(&record)
-                .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-            conn.execute(
+        if let Some(conn) = guard.conn.as_mut() {
+            // Taking the write lock before reading the head keeps the chain
+            // linear when several processes share the file.
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(log_error)?;
+            record.previous_log_hash = tx
+                .query_row(
+                    "SELECT decision_log_hash FROM decision_log ORDER BY seq DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(log_error)?;
+            record.decision_log_hash = hash_record(&record, record.previous_log_hash.as_deref())?;
+            let payload = serde_json::to_string(&record).map_err(log_error)?;
+            tx.execute(
                 "INSERT INTO decision_log (decision_id, payload, decision_log_hash) VALUES (?1, ?2, ?3)",
                 params![record.decision_id, payload, record.decision_log_hash],
             )
-            .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
+            .map_err(log_error)?;
+            tx.commit().map_err(log_error)?;
+        } else {
+            record.previous_log_hash = guard.records.last().map(|r| r.decision_log_hash.clone());
+            record.decision_log_hash = hash_record(&record, record.previous_log_hash.as_deref())?;
+            guard.records.push(record.clone());
         }
-        guard.records.push(record.clone());
         Ok(record)
     }
 
@@ -296,7 +353,7 @@ impl DecisionLog {
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
         let mut previous: Option<String> = None;
-        for (idx, record) in guard.records.iter().enumerate() {
+        for (idx, record) in guard.load()?.iter().enumerate() {
             if record.previous_log_hash != previous {
                 return Ok(TamperReport {
                     valid: false,
@@ -335,7 +392,7 @@ impl DecisionLog {
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
         let limit = if query.limit == 0 { 100 } else { query.limit };
         let out: Vec<_> = guard
-            .records
+            .load()?
             .iter()
             .rev()
             .filter(|r| {
@@ -361,10 +418,11 @@ impl DecisionLog {
             .inner
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
+        let records = guard.load()?;
         Ok(json!({
             "schema_version": SCHEMA_VERSION,
-            "count": guard.records.len(),
-            "records": guard.records,
+            "count": records.len(),
+            "records": records,
         }))
     }
 
@@ -378,9 +436,22 @@ impl DecisionLog {
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
         let label = label.into();
-        let snapshot = guard.records.clone();
+        let snapshot = guard.load()?;
         let count = snapshot.len();
-        guard.archived.insert(label, snapshot);
+        if let Some(conn) = &guard.conn {
+            let payload = serde_json::to_string(&snapshot).map_err(log_error)?;
+            conn.execute(
+                "INSERT INTO decision_log_archive (label, archived_at, payload) VALUES (?1, ?2, ?3)",
+                params![label, Utc::now().to_rfc3339(), payload],
+            )
+            .map_err(log_error)?;
+        } else if let Entry::Vacant(slot) = guard.archived.entry(label) {
+            slot.insert(snapshot);
+        } else {
+            return Err(AuthError::DecisionLog(
+                "archive label already exists".into(),
+            ));
+        }
         Ok(count)
     }
 
@@ -393,7 +464,7 @@ impl DecisionLog {
             .inner
             .lock()
             .map_err(|_| AuthError::DecisionLog("lock poisoned".into()))?;
-        Ok(guard.records.len())
+        Ok(guard.load()?.len())
     }
 
     /// Whether the log has no records.
@@ -453,10 +524,7 @@ fn redact_summary(summary: &str) -> String {
             break;
         }
     }
-    if out.len() > 512 {
-        out.truncate(512);
-    }
-    out
+    out.chars().take(512).collect()
 }
 
 /// Helper to build a synthetic subject type string.

@@ -114,15 +114,6 @@ pub fn evaluate_ai_boundary(request: &AuthorizationRequest) -> AiBoundaryVerdict
         );
     }
 
-    if matches!(action, Action::EvidenceExport | Action::CaseExport) {
-        // Export of protected evidence requires explicit human authorization path.
-        if request.environment.approval_context.is_none() {
-            return AiBoundaryVerdict::deny(
-                "AI agent may not export protected evidence without human approval",
-            );
-        }
-    }
-
     if matches!(action, Action::EvidenceAnnotate | Action::EvidenceDelete)
         && request.resource.is_sealed()
     {

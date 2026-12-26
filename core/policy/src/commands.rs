@@ -1,7 +1,7 @@
 //! Typed policy engine commands with machine-readable JSON output.
 
 use chrono::Utc;
-use hideeyesaw_domain::{Policy, PolicyEffect, PolicyKind};
+use hideeyesaw_domain::{Policy, PolicyEffect, PolicyKind, PolicyLifecycle};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -448,11 +448,39 @@ pub fn run_command(runtime: &PolicyRuntime, command: PolicyCommand) -> CommandRe
                 .collect();
             CommandResult::ok("list_actions", json!(actions))
         }
-        PolicyCommand::PutPolicy { policy } => match runtime.policies.put(policy.clone()) {
-            Ok(()) => CommandResult::ok("put_policy", json!(policy)),
-            Err(err) => CommandResult::err("put_policy", err),
-        },
+        PolicyCommand::PutPolicy { policy } => {
+            let outcome = import_draft(&runtime.policies, policy);
+            match outcome {
+                Ok(policy) => CommandResult::ok("put_policy", json!(policy)),
+                Err(err) => CommandResult::err("put_policy", err),
+            }
+        }
     }
+}
+
+/// Import a policy document as a new draft. Existing policies are never replaced.
+fn import_draft(store: &dyn PolicyStore, policy: Policy) -> Result<Policy, AuthError> {
+    if policy.lifecycle_state != PolicyLifecycle::Draft {
+        return Err(AuthError::Administration(
+            "only draft policies can be imported".into(),
+        ));
+    }
+    let report = validate_policy(&policy);
+    if !report.syntax_ok || !report.semantic_ok {
+        return Err(AuthError::Administration(format!(
+            "invalid policy: {}",
+            report.errors.join("; ")
+        )));
+    }
+    if store
+        .list_all()?
+        .iter()
+        .any(|existing| existing.id == policy.id)
+    {
+        return Err(AuthError::Administration("policy id already exists".into()));
+    }
+    store.put(policy.clone())?;
+    Ok(policy)
 }
 
 fn parse_enforcement(raw: &str) -> EnforcementPoint {

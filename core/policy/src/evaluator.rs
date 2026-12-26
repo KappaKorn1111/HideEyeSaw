@@ -5,6 +5,7 @@ use std::time::Instant;
 use hideeyesaw_domain::{Policy, PolicyEffect, PolicyLifecycle};
 use serde_json::json;
 
+use crate::action::Action;
 use crate::ai_boundary::evaluate_ai_boundary;
 use crate::approval::{approval_error_reason, ApprovalStore};
 use crate::conditions::{collect_approval_requirement, collect_obligations, evaluate_conditions};
@@ -46,41 +47,86 @@ impl<'a> AuthorizationEvaluator<'a> {
         }
     }
 
-    /// Evaluate an authorization request (always logs a decision).
+    /// Evaluate an authorization request.
+    ///
+    /// An allow is returned only after the nonce is claimed, any approval is
+    /// consumed, and the decision is durably logged.
     #[must_use]
     pub fn evaluate(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
         let started = Instant::now();
         let decision_id = new_decision_id();
         let duration = || started.elapsed().as_micros() as u64;
 
-        let decision = match self.evaluate_inner(request, &decision_id, duration) {
-            Ok(d) => d,
-            Err(err) => self.map_error(request, &decision_id, err, duration()),
-        };
+        let decision = self
+            .evaluate_inner(request, &decision_id, duration, true)
+            .and_then(|planned| self.commit_allow(request, planned))
+            .unwrap_or_else(|err| self.map_error(request, &decision_id, err, duration()));
 
-        let _ = self
+        match self
             .decision_log
-            .record_decision(&decision, request, self.enforcement_point);
-        decision
+            .record_decision(&decision, request, self.enforcement_point)
+        {
+            Ok(_) => decision,
+            Err(_) => AuthorizationDecision::denied(
+                decision_id,
+                &request.request_id,
+                ReasonCode::EvaluationError,
+                summary(request, "decision could not be logged"),
+                duration(),
+            ),
+        }
     }
 
-    /// Simulate evaluation without recording a decision log entry or mutating approvals.
+    /// Simulate evaluation without logging or touching approvals or nonces.
     #[must_use]
     pub fn simulate(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
         let started = Instant::now();
         let decision_id = new_decision_id();
         let duration = || started.elapsed().as_micros() as u64;
-        match self.evaluate_inner(request, &decision_id, duration) {
-            Ok(mut d) => {
-                d.redacted_context_summary = format!("simulation: {}", d.redacted_context_summary);
-                d
-            }
-            Err(err) => {
-                let mut d = self.map_error(request, &decision_id, err, duration());
-                d.redacted_context_summary = format!("simulation: {}", d.redacted_context_summary);
-                d
+        let mut decision = self
+            .evaluate_inner(request, &decision_id, duration, false)
+            .unwrap_or_else(|err| self.map_error(request, &decision_id, err, duration()));
+        decision.redacted_context_summary =
+            format!("simulation: {}", decision.redacted_context_summary);
+        decision
+    }
+
+    fn commit_allow(
+        &self,
+        request: &AuthorizationRequest,
+        decision: AuthorizationDecision,
+    ) -> Result<AuthorizationDecision, AuthError> {
+        if decision.effect != DecisionEffect::Allow {
+            return Ok(decision);
+        }
+        if !self
+            .decision_log
+            .claim_nonce(&request.subject.subject_id, &request.request_nonce)?
+        {
+            return Ok(AuthorizationDecision::denied(
+                decision.decision_id,
+                &request.request_id,
+                ReasonCode::ReplayDetected,
+                summary(request, "request nonce already used"),
+                decision.evaluation_duration_us,
+            ));
+        }
+        if let Some(approval_id) = &decision.approval_id {
+            if let Err(err) = self.approvals.consume_for_request(
+                approval_id,
+                request,
+                request.environment.current_time,
+            ) {
+                return Ok(AuthorizationDecision::denied(
+                    decision.decision_id,
+                    &request.request_id,
+                    approval_error_reason(&err),
+                    summary(request, &err.to_string()),
+                    decision.evaluation_duration_us,
+                ));
             }
         }
+        Ok(decision)
     }
 
     fn evaluate_inner(
@@ -88,6 +134,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         request: &AuthorizationRequest,
         decision_id: &str,
         duration: impl Fn() -> u64,
+        commit: bool,
     ) -> Result<AuthorizationDecision, AuthError> {
         // 1. Validate request
         request.validate()?;
@@ -180,50 +227,41 @@ impl<'a> AuthorizationEvaluator<'a> {
             });
         }
 
-        // Among non-deny: prefer highest priority; require_approval wins over allow when both match at same or any priority?
-        // Spec: require_approval produces pending_approval. If any matched non-deny is require_approval
-        // at the winning priority band, pending. Take highest priority non-deny first.
         let mut grants: Vec<&Policy> = matched
             .iter()
             .filter(|p| p.effect != PolicyEffect::Deny)
             .collect();
+        if request.resource.is_quarantined() {
+            grants.retain(|p| p.conditions.get("quarantine_access") == Some(&json!(true)));
+            if grants.is_empty() {
+                return Ok(AuthorizationDecision::denied(
+                    decision_id,
+                    &request.request_id,
+                    ReasonCode::ResourceQuarantined,
+                    summary(request, "no policy explicitly permits quarantined access"),
+                    duration(),
+                ));
+            }
+        }
         grants.sort_by(|a, b| b.priority.cmp(&a.priority));
-        let top_priority = grants.first().map(|p| p.priority).unwrap_or(0);
-        let top: Vec<&Policy> = grants
-            .into_iter()
-            .filter(|p| p.priority == top_priority)
-            .collect();
 
-        let require_approval = top
-            .iter()
-            .any(|p| p.effect == PolicyEffect::RequireApproval)
-            || request.action.is_high_impact()
-                && top.iter().any(|p| {
-                    collect_approval_requirement(p).is_some()
-                        || p.effect == PolicyEffect::RequireApproval
-                });
-
-        // Also: if any top policy is require_approval, pending.
-        let winning_require = top
-            .iter()
-            .find(|p| p.effect == PolicyEffect::RequireApproval)
-            .copied();
-        let winning_allow = top
-            .iter()
-            .find(|p| p.effect == PolicyEffect::Allow)
-            .copied();
-
-        let chosen = winning_require.or(winning_allow).ok_or_else(|| {
-            AuthError::EvaluationFailed("matched policies without grant effect".into())
-        })?;
+        // A matching approval requirement holds whatever its priority, so a
+        // broader allow cannot be used to skip it.
+        let needs_approval = |p: &Policy| {
+            p.effect == PolicyEffect::RequireApproval || collect_approval_requirement(p).is_some()
+        };
+        let gated = grants.iter().copied().find(|p| needs_approval(p));
+        let chosen = gated
+            .or_else(|| grants.first().copied())
+            .ok_or_else(|| AuthError::EvaluationFailed("no grant among matched policies".into()))?;
 
         let obligations = collect_obligations(chosen);
-        let matched_ids: Vec<String> = top.iter().map(|p| p.id.to_string()).collect();
-        let versions: Vec<String> = top.iter().map(|p| p.version.clone()).collect();
+        let matched_ids: Vec<String> = grants.iter().map(|p| p.id.to_string()).collect();
+        let versions: Vec<String> = grants.iter().map(|p| p.version.clone()).collect();
 
-        if chosen.effect == PolicyEffect::RequireApproval
-            || require_approval && winning_require.is_some()
-        {
+        let ai_export = request.subject.subject_type.is_ai_agent()
+            && matches!(request.action, Action::EvidenceExport | Action::CaseExport);
+        if gated.is_some() || ai_export {
             return self.pending_or_approved(
                 request,
                 decision_id,
@@ -232,23 +270,10 @@ impl<'a> AuthorizationEvaluator<'a> {
                 versions,
                 obligations,
                 duration(),
+                commit,
             );
         }
 
-        // High-impact with approval_requirement on allow policy still needs approval.
-        if request.action.is_high_impact() && collect_approval_requirement(chosen).is_some() {
-            return self.pending_or_approved(
-                request,
-                decision_id,
-                chosen,
-                matched_ids,
-                versions,
-                obligations,
-                duration(),
-            );
-        }
-
-        // AI export without approval already blocked; human allow path.
         Ok(AuthorizationDecision {
             decision_id: decision_id.into(),
             request_id: request.request_id.clone(),
@@ -276,6 +301,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         versions: Vec<String>,
         obligations: Vec<serde_json::Value>,
         duration_us: u64,
+        commit: bool,
     ) -> Result<AuthorizationDecision, AuthError> {
         // Approval cannot override an explicit deny (already handled).
         if let Some(approval_id) = &request.environment.approval_context {
@@ -285,9 +311,6 @@ impl<'a> AuthorizationEvaluator<'a> {
                 request.environment.current_time,
             ) {
                 Ok(record) => {
-                    let _ = self
-                        .approvals
-                        .mark_executed(approval_id, request.environment.current_time)?;
                     return Ok(AuthorizationDecision {
                         decision_id: decision_id.into(),
                         request_id: request.request_id.clone(),
@@ -332,14 +355,19 @@ impl<'a> AuthorizationEvaluator<'a> {
             .get("reuse_allowed")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        let record = self.approvals.request_approval(
-            request,
-            chosen.version.clone(),
-            ttl,
-            two_person,
-            reuse_allowed,
-            format!("policy {} requires approval", chosen.id),
-        )?;
+        let approval_id = if commit {
+            let record = self.approvals.request_approval(
+                request,
+                chosen.version.clone(),
+                ttl,
+                two_person,
+                reuse_allowed,
+                format!("policy {} requires approval", chosen.id),
+            )?;
+            Some(record.approval_id)
+        } else {
+            None
+        };
 
         Ok(AuthorizationDecision {
             decision_id: decision_id.into(),
@@ -350,7 +378,7 @@ impl<'a> AuthorizationEvaluator<'a> {
             policy_versions: versions,
             obligations,
             approval_required: true,
-            approval_id: Some(record.approval_id),
+            approval_id,
             decision_timestamp: request.environment.current_time,
             evaluation_duration_us: duration_us,
             redacted_context_summary: summary(request, "pending approval"),
@@ -394,30 +422,10 @@ impl<'a> AuthorizationEvaluator<'a> {
                 duration_us,
             ));
         }
-        if request.resource.is_quarantined() {
-            // Quarantine access only when an explicit matching policy later allows with quarantine_access.
-            // Pre-check: if no chance — still let policy matching decide; but default path without
-            // quarantine_access condition will fail in conditions. Here we only hard-deny when
-            // action is not explicitly reading quarantine metadata and resource is quarantined
-            // without subject attribute quarantine_clearance.
-            let explicit = request
-                .subject
-                .attributes
-                .get("quarantine_access")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true);
-            if !explicit {
-                // Defer to policy conditions; do not hard-deny here so policies with
-                // quarantine_access=true can match. Resource quarantined without matching
-                // policy still default-denies.
-            }
-        }
         if request.resource.is_sealed()
             && matches!(
                 request.action,
-                crate::action::Action::EvidenceAnnotate
-                    | crate::action::Action::EvidenceDelete
-                    | crate::action::Action::EvidenceSeal
+                Action::EvidenceAnnotate | Action::EvidenceDelete | Action::EvidenceSeal
             )
         {
             return Some(AuthorizationDecision::denied(
@@ -428,7 +436,6 @@ impl<'a> AuthorizationEvaluator<'a> {
                 duration_us,
             ));
         }
-        let _ = duration_us;
         None
     }
 
@@ -438,61 +445,26 @@ impl<'a> AuthorizationEvaluator<'a> {
         decision_id: &str,
         duration_us: u64,
     ) -> Option<AuthorizationDecision> {
-        // Horizontal: accessing another owner's resource without case membership / scope.
-        if let Some(owner) = &request.resource.owner_reference {
-            if owner != &request.subject.subject_id
-                && request.subject.subject_type == SubjectType::HumanUser
-            {
-                let same_case = request
-                    .resource
-                    .case_reference
-                    .as_ref()
-                    .is_some_and(|c| request.subject.member_of_case(c));
-                let in_scope =
-                    request.subject.authorization_scope.iter().any(|s| {
-                        s == &request.resource.resource_id
-                            || s == &format!(
-                                "{}:{}",
-                                request.resource.resource_type.as_str(),
-                                request.resource.resource_id
-                            )
-                            || request.resource.case_reference.as_ref().is_some_and(|c| {
-                                s == c || s == &format!("case:{c}") || s == "case:*"
-                            })
-                    });
-                if !same_case && !in_scope && request.action.as_str().contains(".read") {
-                    // Still allow if a policy later grants — do not hard deny here for all reads.
-                    // Hard deny only when subject attributes claim cross_user without scope.
-                    if request
-                        .subject
-                        .attributes
-                        .get("force_horizontal_check")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                    {
-                        return Some(AuthorizationDecision::denied(
-                            decision_id,
-                            &request.request_id,
-                            ReasonCode::HorizontalEscalation,
-                            summary(request, "horizontal privilege escalation blocked"),
-                            duration_us,
-                        ));
-                    }
-                }
-            }
+        if !within_scope(request) {
+            return Some(AuthorizationDecision::denied(
+                decision_id,
+                &request.request_id,
+                ReasonCode::HorizontalEscalation,
+                summary(request, "resource is outside the subject's cases and scope"),
+                duration_us,
+            ));
         }
-        // Vertical: AI or worker attempting administrative user scope assignment.
+        // Permission and policy administration belong to humans.
         if matches!(
             request.action,
-            crate::action::Action::UserAssignScope
-                | crate::action::Action::UserRevokeScope
-                | crate::action::Action::PolicyActivate
-        ) && !matches!(request.subject.subject_type, SubjectType::HumanUser)
-            && request.subject.subject_type != SubjectType::SystemProcess
+            Action::UserAssignScope
+                | Action::UserRevokeScope
+                | Action::PolicyActivate
+                | Action::PolicySuspend
+                | Action::PolicyRevoke
+                | Action::PolicyRollback
+        ) && request.subject.subject_type != SubjectType::HumanUser
         {
-            if request.subject.subject_type == SubjectType::AiAgent {
-                return None; // handled by AI boundary
-            }
             return Some(AuthorizationDecision::denied(
                 decision_id,
                 &request.request_id,
@@ -540,6 +512,25 @@ impl<'a> AuthorizationEvaluator<'a> {
         );
         decision
     }
+}
+
+/// Whether the subject owns the resource or was granted its case or id.
+///
+/// Resources with neither an owner nor a case are governed by policy alone.
+fn within_scope(request: &AuthorizationRequest) -> bool {
+    let (subject, resource) = (&request.subject, &request.resource);
+    if resource.owner_reference.as_deref() == Some(subject.subject_id.as_str()) {
+        return true;
+    }
+    let case = resource.case_reference.as_deref();
+    if resource.owner_reference.is_none() && case.is_none() {
+        return true;
+    }
+    case.is_some_and(|c| subject.member_of_case(c))
+        || subject.authorization_scope.iter().any(|scope| {
+            *scope == resource.selector()
+                || case.is_some_and(|c| *scope == format!("case:{c}") || scope == "case:*")
+        })
 }
 
 fn summary(request: &AuthorizationRequest, note: &str) -> String {

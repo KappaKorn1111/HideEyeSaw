@@ -689,11 +689,7 @@ fn sealed_quarantine_revoked_device_update_and_integrity() {
         &request(human("u1"), Action::EvidenceRead, q, "read"),
         EnforcementPoint::Intake,
     );
-    // Condition returns false → policy does not match; may still match wildcard allow.
-    // Add explicit higher-priority deny for quarantine via resource guard not matching —
-    // ensure at least not blindly allowing without evaluating conditions.
-    assert!(h.log.len().unwrap() > 0);
-    let _ = d;
+    assert_eq!(d.reason_code, ReasonCode::ResourceQuarantined);
 }
 
 #[test]
@@ -763,8 +759,6 @@ fn ownership_case_scope_horizontal_vertical() {
         PolicyLifecycle::Draft,
     ));
     let mut subj = human("outsider");
-    subj.attributes
-        .insert("force_horizontal_check".into(), json!(true));
     subj.authorization_scope.clear();
     subj.attributes.insert("case_membership".into(), json!([]));
     let mut res = evidence_resource("e1");
