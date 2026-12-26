@@ -29,6 +29,8 @@
 )]
 
 pub mod commands;
+pub mod concurrency;
+pub mod custody;
 pub mod detect;
 pub mod error;
 pub mod formats;
@@ -45,6 +47,7 @@ pub mod vault_bridge;
 
 pub use commands::{run_command, CommandResult, IntakeCommand};
 pub use error::{IntakeError, QuarantineReason, XmlPolicyClass};
+pub use formats::evtx::build_synthetic_evtx;
 pub use hash::sha256_hex;
 pub use legacy::{intake_artifact, ArtifactRecord, Provenance};
 pub use lifecycle::{assert_intake_transition, IntakeLifecycle, IntakeState};
@@ -56,3 +59,4 @@ pub use path_safety::normalize_relative;
 pub use pipeline::{intake, intake_with_recovery, IntakeBundle, IntakeConfig};
 pub use quarantine::{QuarantineRecord, QuarantineStore, ReviewStatus};
 pub use types::*;
+pub use vault_bridge::VaultHandOff;

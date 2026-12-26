@@ -45,6 +45,8 @@ export type QuarantineReason =
   | "integrity_failure"
   | "parser_failure";
 
+export type QuarantineDataSource = "session_local" | "injected" | "empty_session";
+
 export interface QuarantineSummary {
   readonly pendingCount: number;
   readonly acceptedAfterReviewCount: number;
@@ -52,13 +54,35 @@ export interface QuarantineSummary {
   /** Limit/rule shown when a quarantine or rejection was limit-triggered. */
   readonly lastTriggeredLimit: string | null;
   readonly lastReason: QuarantineReason | null;
+  /** Where the posture numbers came from — never imply live backend data when local. */
+  readonly dataSource: QuarantineDataSource;
 }
 
-/** Safe empty-session quarantine posture for the Evidence page. */
+/** Safe empty-session quarantine posture for the Evidence page (explicitly local/empty). */
 export const EMPTY_QUARANTINE_POSTURE: QuarantineSummary = {
   pendingCount: 0,
   acceptedAfterReviewCount: 0,
   rejectedCount: 0,
   lastTriggeredLimit: null,
   lastReason: null,
+  dataSource: "empty_session",
 };
+
+/** Build a typed quarantine summary from injected session state (tests / future bindings). */
+export function quarantineSummaryFromCounts(input: {
+  readonly pendingCount: number;
+  readonly acceptedAfterReviewCount: number;
+  readonly rejectedCount: number;
+  readonly lastTriggeredLimit?: string | null;
+  readonly lastReason?: QuarantineReason | null;
+  readonly dataSource?: Exclude<QuarantineDataSource, "empty_session">;
+}): QuarantineSummary {
+  return {
+    pendingCount: input.pendingCount,
+    acceptedAfterReviewCount: input.acceptedAfterReviewCount,
+    rejectedCount: input.rejectedCount,
+    lastTriggeredLimit: input.lastTriggeredLimit ?? null,
+    lastReason: input.lastReason ?? null,
+    dataSource: input.dataSource ?? "injected",
+  };
+}

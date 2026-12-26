@@ -57,9 +57,11 @@ pub fn parse_zip(
     let mut seen_paths = BTreeSet::new();
     let mut total_uncompressed = 0_u64;
     let mut encrypted_seen = false;
+    ctx.account_memory(bytes.len() as u64, "zip_input_buffer")?;
 
     // Deterministic order by index then sort children later by normalized path.
     for i in 0..entry_count {
+        ctx.check_timeout()?;
         // Probe encryption via by_index without holding a concurrent raw borrow.
         let open_result = archive.by_index(i);
         let file = match open_result {
@@ -207,6 +209,7 @@ pub fn parse_zip(
                     format!("ZIP extract failed for {normalized}: {err}"),
                 )
             })?;
+            ctx.check_timeout()?;
             if written > ctx.limits.max_zip_entry_uncompressed_bytes {
                 return Err(IntakeError::quarantine_rule(
                     QuarantineReason::CompressionBomb,
@@ -214,6 +217,8 @@ pub fn parse_zip(
                     "max_zip_entry_uncompressed_bytes",
                 ));
             }
+            ctx.account_temp_storage(written, &normalized)?;
+            ctx.account_memory(written, &format!("zip_member:{normalized}"))?;
             measured = written;
             if measured != declared {
                 entry_warnings.push(format!(

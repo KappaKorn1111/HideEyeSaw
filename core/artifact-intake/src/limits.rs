@@ -134,7 +134,9 @@ impl IntakeLimits {
             max_manifest_entry_count: 32,
             max_processing_time_seconds: 5,
             max_memory_bytes: 4 * 1024 * 1024,
-            max_concurrent_intake_jobs: 2,
+            // Keep high so parallel cargo tests do not collide; concurrency is
+            // covered by a dedicated unit test with an explicit ceiling of 1.
+            max_concurrent_intake_jobs: 64,
             max_temporary_storage_bytes: 4 * 1024 * 1024,
             max_zip_entry_uncompressed_bytes: 4_096,
         }

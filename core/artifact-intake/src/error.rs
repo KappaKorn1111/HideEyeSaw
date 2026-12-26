@@ -251,6 +251,8 @@ impl IntakeError {
     pub const fn quarantine_reason(&self) -> Option<QuarantineReason> {
         match self {
             Self::Quarantined { reason, .. } | Self::Rejected { reason, .. } => Some(*reason),
+            Self::Timeout { .. } => Some(QuarantineReason::ProcessingTimeout),
+            Self::Vault(_) => Some(QuarantineReason::IntegrityFailure),
             _ => None,
         }
     }

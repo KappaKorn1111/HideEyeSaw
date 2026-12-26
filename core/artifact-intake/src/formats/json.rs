@@ -21,6 +21,8 @@ pub fn parse_json(
     ctx: &ParseContext<'_>,
 ) -> Result<ParseOutcome, IntakeError> {
     let mut warnings = Vec::new();
+    ctx.check_timeout()?;
+    ctx.account_memory(bytes.len() as u64, "json_input_buffer")?;
     if std::str::from_utf8(bytes).is_err() {
         return Err(IntakeError::quarantine(
             QuarantineReason::InvalidEncoding,

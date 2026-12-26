@@ -186,6 +186,8 @@ pub struct IntakeRequest {
 /// Structured intake result returned by every operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntakeResult {
+    /// Schema version (required by `schemas/intake-result/v1`).
+    pub schema_version: String,
     /// Intake request id (UUIDv7).
     pub intake_request_id: String,
     /// Artifact id when accepted (or quarantined with integrity).

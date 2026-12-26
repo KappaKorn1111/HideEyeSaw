@@ -2,7 +2,7 @@ import { useOutletContext } from "react-router-dom";
 import { AlertBanner } from "../components/ui/AlertBanner";
 import { EmptyState } from "../components/ui/EmptyState";
 import { MetricCard } from "../components/ui/MetricCard";
-import { EMPTY_QUARANTINE_POSTURE } from "../domain/intake";
+import { EMPTY_QUARANTINE_POSTURE, type QuarantineSummary } from "../domain/intake";
 import { EMPTY_VAULT_POSTURE } from "../domain/vault";
 import { findRouteByPath } from "../navigation/routes";
 import { PageFrame } from "./PageFrame";
@@ -11,11 +11,25 @@ interface OutletCtx {
   readonly online: boolean;
 }
 
+function quarantineSourceLabel(source: QuarantineSummary["dataSource"]): string {
+  switch (source) {
+    case "empty_session":
+      return "Local empty-session posture (no live quarantine feed bound)";
+    case "session_local":
+      return "Session-local quarantine posture";
+    case "injected":
+      return "Injected quarantine posture for this view";
+    default:
+      return "Quarantine posture";
+  }
+}
+
 export function EvidencePage() {
   const { online } = useOutletContext<OutletCtx>();
   const route = findRouteByPath("/evidence");
   const vault = EMPTY_VAULT_POSTURE;
-  const quarantine = EMPTY_QUARANTINE_POSTURE;
+  // Typed local/injected model — not a live backend stub presented as real data.
+  const quarantine: QuarantineSummary = EMPTY_QUARANTINE_POSTURE;
 
   return (
     <PageFrame
@@ -88,6 +102,9 @@ export function EvidencePage() {
             ? ` (last: ${quarantine.lastTriggeredLimit})`
             : " when present"}
           .
+        </p>
+        <p data-quarantine-source={quarantine.dataSource}>
+          {quarantineSourceLabel(quarantine.dataSource)}.
         </p>
         <div className="hes-metric-grid">
           <MetricCard

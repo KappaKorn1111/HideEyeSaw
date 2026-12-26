@@ -124,7 +124,9 @@ pub fn parse_csv(
     let mut negative_numeric_count = 0_u32;
     let mut records: Vec<Map<String, Value>> = Vec::new();
 
+    ctx.account_memory(bytes.len() as u64, "csv_input_buffer")?;
     for result in reader.records() {
+        ctx.check_timeout()?;
         let record: StringRecord = result.map_err(|err| {
             let msg = err.to_string();
             if msg.contains("quote") || msg.contains("UTF") {

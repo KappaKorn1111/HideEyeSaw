@@ -16,8 +16,10 @@ Prompts 01–05 established the monorepo, domain schemas, console shell, and loc
 5. Emit a normalized intake manifest for every attempt (accepted, quarantined, or rejected) using schemas under `schemas/intake-manifest` and `schemas/intake-result`.
 6. Enforce an explicit intake lifecycle with audited transitions; invalid transitions fail closed.
 7. Extract ZIP members only into isolated temporary storage; never directly into trusted evidence storage.
-8. Directory traversal uses nofollow / revalidation patterns to resist symlink escapes and TOCTOU substitution.
+8. Directory traversal uses nofollow / revalidation patterns to resist symlink escapes and TOCTOU substitution. Workspace `forbid(unsafe_code)` precludes raw `openat`; Unix uses `O_DIRECTORY|O_NOFOLLOW` opens with revalidation, and walks only the requested subdirectory under the authorized root.
 9. CSV formula-like values remain unchanged in raw evidence; neutralization applies only in display/export helpers.
+10. Vault hand-off requires an injected `KeyProvider` (or explicit non-production synthetic plaintext flag). Fail closed on vault store errors; never accept with only a warning; never mint a fresh undecryptable key per call.
+11. Intake results include `schema_version`; lifecycle transitions and quarantine release/reject emit real chain-of-custody events; manifests persist for quarantined/rejected inputs.
 
 ## Alternatives Considered
 

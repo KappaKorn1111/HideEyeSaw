@@ -240,6 +240,23 @@ impl QuarantineStore {
             actor_id,
             justification,
         )?;
+        let _ = crate::custody::record_standalone_custody(
+            &self.root,
+            "released",
+            &record.intake_request_id,
+            actor_id,
+            justification,
+            Some(&record.original_source_reference),
+            Some(&format!("quarantine://{quarantine_id}")),
+            {
+                let mut m = Map::new();
+                m.insert(
+                    "quarantine_id".into(),
+                    Value::String(quarantine_id.to_string()),
+                );
+                m
+            },
+        )?;
         record.audit_event_id = audit_id;
         Ok(record)
     }
@@ -282,6 +299,23 @@ impl QuarantineStore {
             quarantine_id,
             actor_id,
             justification,
+        )?;
+        let _ = crate::custody::record_standalone_custody(
+            &self.root,
+            "rejected",
+            &record.intake_request_id,
+            actor_id,
+            justification,
+            Some(&record.original_source_reference),
+            Some(&format!("quarantine://{quarantine_id}")),
+            {
+                let mut m = Map::new();
+                m.insert(
+                    "quarantine_id".into(),
+                    Value::String(quarantine_id.to_string()),
+                );
+                m
+            },
         )?;
         record.audit_event_id = audit_id;
         Ok(record)

@@ -46,7 +46,9 @@ pub fn parse_xml(
     let mut records: Vec<Map<String, Value>> = Vec::new();
     let mut buf_events = 0_u32;
 
+    ctx.account_memory(bytes.len() as u64, "xml_input_buffer")?;
     loop {
+        ctx.check_timeout()?;
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 depth = depth.saturating_add(1);
@@ -109,13 +111,21 @@ pub fn parse_xml(
                     records.push(rec);
                 }
             }
-            Ok(Event::Empty(_)) => {
+            Ok(Event::Empty(e)) => {
                 element_count = element_count.saturating_add(1);
                 if element_count > ctx.limits.max_xml_element_count {
                     return Err(policy_err(
                         XmlPolicyClass::ParserResourceLimit,
                         "XML element count exceeds max_xml_element_count",
                         Some("max_xml_element_count"),
+                    ));
+                }
+                let attrs = e.attributes().count();
+                if attrs > ctx.limits.max_xml_attribute_count as usize {
+                    return Err(policy_err(
+                        XmlPolicyClass::ParserResourceLimit,
+                        "XML attribute count exceeds max_xml_attribute_count",
+                        Some("max_xml_attribute_count"),
                     ));
                 }
             }

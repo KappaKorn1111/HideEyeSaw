@@ -41,6 +41,10 @@ pub enum IntakeCommand {
         /// Optional vault root for accepted storage.
         #[serde(default)]
         vault_root: Option<PathBuf>,
+        /// Explicit non-production flag allowing synthetic plaintext vault fixtures.
+        /// Never enable for production intake.
+        #[serde(default)]
+        allow_plaintext_synthetic_fixtures: bool,
     },
     /// List pending quarantine ids.
     ListQuarantine {
@@ -140,12 +144,29 @@ fn dispatch(command: IntakeCommand) -> Result<Value, IntakeError> {
             request,
             use_test_limits,
             vault_root,
+            allow_plaintext_synthetic_fixtures,
         } => {
             let mut config = IntakeConfig::under_workspace(workspace)?;
             if use_test_limits {
                 config.limits = IntakeLimits::test_tight();
             }
-            config.vault_root = vault_root;
+            if let Some(root) = vault_root {
+                if !allow_plaintext_synthetic_fixtures {
+                    return Err(IntakeError::Vault(
+                        "CLI vault hand-off requires allow_plaintext_synthetic_fixtures for synthetic fixtures, or use the library API with an injected KeyProvider against a pre-initialized encrypted vault"
+                            .into(),
+                    ));
+                }
+                // Deterministic fixture key — never randomly generated per call.
+                let key = hideeyesaw_vault::KeyMaterial::from_bytes(&[0x42_u8; 32])
+                    .map_err(|err| IntakeError::Vault(err.to_string()))?;
+                let provider = std::sync::Arc::new(hideeyesaw_vault::MemoryKeyProvider::new(
+                    "intake-cli-fixture-key",
+                    key,
+                    1,
+                ));
+                config = config.with_vault_handoff(root, provider, true);
+            }
             let audit = AuditLog::new();
             let bundle = intake_with_recovery(&request, &config, &audit)?;
             Ok(json!({

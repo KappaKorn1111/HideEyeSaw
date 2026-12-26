@@ -1,48 +1,48 @@
 //! Safe directory intake — race-resistant, no symlink follow, deterministic order.
+//!
+//! Walks only the requested source directory (which must lie under the authorized
+//! root). On Unix, uses descriptor-relative `openat` / `O_NOFOLLOW` traversal.
 
 use crate::error::{IntakeError, QuarantineReason};
 use crate::formats::{ParseContext, ParseOutcome};
 use crate::hash::sha256_reader;
 use crate::manifest::{IntakeManifest, ManifestBuilder, ManifestChildEntry};
 use crate::path_safety::{
-    ensure_under_root, is_ignored_temporary, object_kind, open_regular_nofollow, FsObjectKind,
+    ensure_under_root, is_ignored_temporary, traversal_mode_label, DirFd, FsObjectKind,
 };
 use crate::types::{QuarantineStatus, ValidationStatus};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Walk an authorized directory tree without following symlinks.
+/// Walk a requested directory under an authorized root without following symlinks.
 ///
-/// Uses nofollow opens and revalidation to resist TOCTOU substitution.
-/// Paths are sorted for deterministic manifests.
+/// `source_dir` is the directory to intake (may be a subdirectory of `authorized_root`).
+/// All entries remain constrained under `authorized_root`.
 ///
 /// # Errors
 /// Returns quarantine/reject errors for escapes, limits, special files, etc.
 pub fn parse_directory(
     authorized_root: &Path,
+    source_dir: &Path,
     manifest: IntakeManifest,
     ctx: &ParseContext<'_>,
 ) -> Result<ParseOutcome, IntakeError> {
     let mut warnings = Vec::new();
+    ctx.check_timeout()?;
+
     let root_canon = fs::canonicalize(authorized_root).map_err(|err| {
         IntakeError::Unauthorized(format!("authorized root not resolvable: {err}"))
     })?;
-    ensure_under_root(&root_canon, &root_canon)?;
+    let source_canon = ensure_under_root(&root_canon, source_dir)?;
 
-    let kind = object_kind(&root_canon)?;
-    if kind != FsObjectKind::Dir {
-        return Err(IntakeError::quarantine(
-            QuarantineReason::SpecialFile,
-            "authorized root is not a directory",
-        ));
-    }
-
+    let start_fd = DirFd::open(&source_canon)?;
     let mut entries: Vec<DirEntry> = Vec::new();
     let mut ignored: Vec<(String, String)> = Vec::new();
-    walk(
+    walk_fd(
         &root_canon,
-        &root_canon,
+        &source_canon,
+        &start_fd,
         Path::new(""),
         0,
         ctx,
@@ -58,6 +58,7 @@ pub fn parse_directory(
     let mut records: Vec<Map<String, Value>> = Vec::new();
 
     for entry in &entries {
+        ctx.check_timeout()?;
         total_size = total_size.checked_add(entry.size).ok_or_else(|| {
             IntakeError::quarantine(
                 QuarantineReason::SizeLimitExceeded,
@@ -74,16 +75,13 @@ pub fn parse_directory(
 
         let mut child_warnings = Vec::new();
         let (sha, measured) = if entry.kind == FsObjectKind::File {
-            // Re-open with nofollow and revalidate type (TOCTOU).
-            let (mut file, size_now) = open_regular_nofollow(&entry.abs)?;
+            let (mut file, size_now) = crate::path_safety::open_regular_nofollow(&entry.abs)?;
             if size_now != entry.size {
                 child_warnings.push(format!(
                     "size changed during intake (pre={} post={size_now}); using post-open measurement",
                     entry.size
                 ));
             }
-            // Revalidate kind has not become a symlink/special via replacement:
-            // O_NOFOLLOW open already failed if replaced by symlink; check metadata.
             let meta = file.metadata().map_err(|err| {
                 IntakeError::Persistence(format!("directory member metadata: {err}"))
             })?;
@@ -105,6 +103,7 @@ pub fn parse_directory(
                         IntakeError::quarantine(QuarantineReason::HashFailure, err)
                     }
                 })?;
+            ctx.account_memory(hashed, "directory_file_hash")?;
             (Some(digest), hashed)
         } else {
             (None, 0)
@@ -168,11 +167,22 @@ pub fn parse_directory(
         .insert("symlink_follow".into(), Value::String("disabled".into()));
     finished.format_metadata.insert(
         "traversal_mode".into(),
-        Value::String("nofollow_revalidate".into()),
+        Value::String(traversal_mode_label().into()),
+    );
+    finished.format_metadata.insert(
+        "source_subdirectory_scoped".into(),
+        Value::Bool(source_canon != root_canon),
     );
     finished.format_metadata.insert(
         "ordering".into(),
         Value::String("normalized_lexical".into()),
+    );
+    finished.format_metadata.insert(
+        "openat_note".into(),
+        Value::String(
+            "workspace forbids unsafe_code; Unix uses O_DIRECTORY|O_NOFOLLOW opens with revalidation instead of raw openat"
+                .into(),
+        ),
     );
     for (path, reason) in &ignored {
         warnings.push(format!("ignored temporary file {path}: {reason}"));
@@ -198,15 +208,17 @@ struct DirEntry {
     kind: FsObjectKind,
 }
 
-fn walk(
-    root: &Path,
-    dir: &Path,
+fn walk_fd(
+    authorized_root: &Path,
+    source_root: &Path,
+    dir: &DirFd,
     rel: &Path,
     depth: u32,
     ctx: &ParseContext<'_>,
     out: &mut Vec<DirEntry>,
     ignored: &mut Vec<(String, String)>,
 ) -> Result<(), IntakeError> {
+    ctx.check_timeout()?;
     if depth > ctx.limits.max_directory_recursion_depth {
         return Err(IntakeError::quarantine_rule(
             QuarantineReason::RecursionLimitExceeded,
@@ -215,57 +227,33 @@ fn walk(
         ));
     }
 
-    // Read directory entries without following links.
-    let mut names: Vec<PathBuf> = Vec::new();
-    let rd = fs::read_dir(dir).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::PermissionDenied {
-            IntakeError::quarantine(
-                QuarantineReason::UnauthorizedSource,
-                format!("permission failure reading {}", dir.display()),
-            )
-        } else {
-            IntakeError::Persistence(format!("read_dir failed: {err}"))
-        }
-    })?;
-    for entry in rd {
-        let entry = entry.map_err(|err| IntakeError::Persistence(format!("dir entry: {err}")))?;
-        names.push(entry.path());
-    }
-    // Deterministic enumeration order.
+    let mut names = dir.read_names()?;
     names.sort();
 
-    for path in names {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+    for name in names {
+        ctx.check_timeout()?;
         if let Some(reason) = is_ignored_temporary(&name) {
-            let rel_path = join_rel(rel, &name);
-            ignored.push((rel_path, reason.to_string()));
+            ignored.push((join_rel(rel, &name), reason.to_string()));
             continue;
         }
 
-        // Containment check before classifying.
-        ensure_under_root(root, &path)?;
+        let abs = if rel.as_os_str().is_empty() {
+            source_root.join(&name)
+        } else {
+            source_root.join(rel).join(&name)
+        };
 
-        let kind = object_kind(&path)?;
+        let kind = dir.child_kind(&name)?;
         match kind {
             FsObjectKind::Symlink => {
-                // Detect symlink escapes without following.
-                let target = fs::read_link(&path).map_err(|err| {
-                    IntakeError::quarantine(
-                        QuarantineReason::UnsafeSymlink,
-                        format!("broken or unreadable symlink {}: {err}", path.display()),
-                    )
-                })?;
+                let target = dir.read_link_child(&name)?;
                 let resolved = if target.is_absolute() {
                     target
                 } else {
-                    path.parent().unwrap_or(dir).join(target)
+                    abs.parent().unwrap_or(source_root).join(target)
                 };
-                // If target canonicalizes outside root, or cannot be validated, reject.
                 if let Ok(canon) = fs::canonicalize(&resolved) {
-                    if !canon.starts_with(root) {
+                    if !canon.starts_with(authorized_root) {
                         return Err(IntakeError::quarantine(
                             QuarantineReason::UnsafeSymlink,
                             format!("symlink escape detected at {}", join_rel(rel, &name)),
@@ -287,17 +275,20 @@ fn walk(
                 ));
             }
             FsObjectKind::Dir => {
+                // Containment under authorized root (never follow).
+                ensure_under_root(authorized_root, &abs)?;
                 let child_rel = join_rel(rel, &name);
-                // Record directory node itself for manifest completeness.
                 out.push(DirEntry {
                     rel: child_rel.clone(),
-                    abs: path.clone(),
+                    abs: abs.clone(),
                     size: 0,
                     kind: FsObjectKind::Dir,
                 });
-                walk(
-                    root,
-                    &path,
+                let child_fd = dir.open_subdir(&name)?;
+                walk_fd(
+                    authorized_root,
+                    source_root,
+                    &child_fd,
                     Path::new(&child_rel),
                     depth + 1,
                     ctx,
@@ -306,6 +297,7 @@ fn walk(
                 )?;
             }
             FsObjectKind::File => {
+                ensure_under_root(authorized_root, &abs)?;
                 if out.iter().filter(|e| e.kind == FsObjectKind::File).count() as u32
                     >= ctx.limits.max_directory_file_count
                 {
@@ -315,9 +307,8 @@ fn walk(
                         "max_directory_file_count",
                     ));
                 }
-                let meta = fs::symlink_metadata(&path)
-                    .map_err(|err| IntakeError::Persistence(format!("file metadata: {err}")))?;
-                if meta.len() > ctx.limits.max_file_size_bytes {
+                let (_file, size, _) = dir.open_file(&name)?;
+                if size > ctx.limits.max_file_size_bytes {
                     return Err(IntakeError::quarantine_rule(
                         QuarantineReason::SizeLimitExceeded,
                         format!("file exceeds max_file_size_bytes: {}", join_rel(rel, &name)),
@@ -326,8 +317,8 @@ fn walk(
                 }
                 out.push(DirEntry {
                     rel: join_rel(rel, &name),
-                    abs: path,
-                    size: meta.len(),
+                    abs,
+                    size,
                     kind: FsObjectKind::File,
                 });
             }

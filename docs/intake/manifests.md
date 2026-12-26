@@ -10,6 +10,10 @@ Every intake attempt produces a normalized manifest (`schemas/intake-manifest/v1
 
 Single file, EVTX, JSON, XML, CSV, ZIP archive, directory tree, quarantined input, rejected input.
 
+## Intake results
+
+Every operation also returns `IntakeResult` (`schemas/intake-result/v1`) including required `schema_version`, the stable `intake_request_id`, lifecycle state, warnings/errors, and custody/manifest references.
+
 ## Guarantees
 
 - Deterministic field and child-entry ordering during canonical serialization  
@@ -17,4 +21,5 @@ Single file, EVTX, JSON, XML, CSV, ZIP archive, directory tree, quarantined inpu
 - Parser warnings are never concealed  
 - Quarantined data is never represented as trusted  
 - Credentials/secrets are never included  
-- Large ZIP/directory manifests are generated under bounded entry limits
+- Large ZIP/directory manifests are generated under bounded entry limits  
+- Manifests are persisted for accepted, quarantined, and rejected intakes under `quarantine/manifests/`
