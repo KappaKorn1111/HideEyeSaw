@@ -1,312 +1,299 @@
-//! Safe JSON intake with depth/size/duplicate-key protections.
+//! Safe JSON intake: limits are enforced while parsing, and duplicate keys are recorded.
 
-use crate::error::{IntakeError, QuarantineReason};
-use crate::formats::{ParseContext, ParseOutcome};
-use crate::limits::IntakeLimits;
-use crate::manifest::{mark_inferred, IntakeManifest};
-use crate::types::ValidationStatus;
-use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use super::{check_file_size, ParseContext, ParseOutcome, RecordLog, WarningLog};
+use crate::error::{clip, IntakeError, QuarantineReason};
+use crate::manifest::IntakeManifest;
+use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+use serde_json::{json, Map, Number, Value};
+use std::cell::{Cell, RefCell};
+use std::fmt;
+
+const MAX_DUPLICATES_LISTED: usize = 100;
 
 /// Parse JSON bytes under resource limits.
 ///
-/// Duplicate keys are detected and recorded as warnings (never silently discarded).
 /// Values are never interpreted as commands or followed as URLs.
 ///
 /// # Errors
-/// Returns quarantine/reject errors for malformed or limit-exceeding JSON.
+/// Returns quarantine errors for malformed or limit-exceeding JSON.
 pub fn parse_json(
     bytes: &[u8],
     mut manifest: IntakeManifest,
     ctx: &ParseContext<'_>,
 ) -> Result<ParseOutcome, IntakeError> {
-    let mut warnings = Vec::new();
-    if std::str::from_utf8(bytes).is_err() {
-        return Err(IntakeError::quarantine(
+    check_file_size(bytes, ctx.limits)?;
+    let mut warnings = WarningLog::default();
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        IntakeError::quarantine(
             QuarantineReason::InvalidEncoding,
             "JSON content is not valid UTF-8",
-        ));
-    }
-    if bytes.len() as u64 > ctx.limits.max_file_size_bytes {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::SizeLimitExceeded,
-            "JSON exceeds max_file_size_bytes",
-            "max_file_size_bytes",
-        ));
-    }
+        )
+    })?;
+    let text = text.strip_prefix('\u{feff}').map_or(text, |rest| {
+        warnings.push("UTF-8 byte order mark ignored");
+        rest
+    });
 
-    let (value, dup_paths) = parse_with_duplicate_detection(bytes, ctx.limits)?;
-    for path in &dup_paths {
+    let state = State {
+        ctx: *ctx,
+        failure: RefCell::new(None),
+        path: RefCell::new(String::new()),
+        duplicates: RefCell::new(Vec::new()),
+        duplicate_count: Cell::new(0),
+    };
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let parsed = Node {
+        state: &state,
+        depth: 0,
+    }
+    .deserialize(&mut reader)
+    .and_then(|value| reader.end().map(|()| value));
+    let value = match (parsed, state.failure.take()) {
+        (_, Some(failure)) => return Err(failure),
+        (Ok(value), None) => value,
+        (Err(err), None) if err.to_string().starts_with("recursion limit exceeded") => {
+            return Err(depth_error())
+        }
+        (Err(err), None) => {
+            return Err(IntakeError::quarantine(
+                QuarantineReason::MalformedJson,
+                format!(
+                    "malformed JSON at line {} column {}",
+                    err.line(),
+                    err.column()
+                ),
+            ))
+        }
+    };
+
+    let duplicates = state.duplicates.into_inner();
+    let meta = &mut manifest.format_metadata;
+    if !duplicates.is_empty() {
         warnings.push(format!(
-            "duplicate JSON key retained last-write semantics at path: {path}"
+            "{} duplicate JSON keys; normalized records keep the last value",
+            state.duplicate_count.get()
         ));
-    }
-    if !dup_paths.is_empty() {
-        manifest.format_metadata.insert(
+        meta.insert(
             "duplicate_key_behavior".into(),
-            Value::String("detected; serde_json last-write-wins; keys recorded in warnings".into()),
+            json!("last value kept in normalized records; original preserved"),
         );
-        mark_inferred(&mut manifest.format_metadata, "duplicate_key_behavior");
+        meta.insert(
+            "duplicate_key_count".into(),
+            json!(state.duplicate_count.get()),
+        );
+        meta.insert("duplicate_keys".into(), Value::Array(duplicates));
     }
 
-    let mut records = Vec::new();
-    match &value {
+    // Parsing already charged this data, so moving it into records costs nothing more.
+    let mut records = RecordLog::new(*ctx);
+    match value {
         Value::Object(map) => {
-            records.push(map.clone());
-            manifest
-                .format_metadata
-                .insert("root_kind".into(), Value::String("object".into()));
-            manifest
-                .format_metadata
-                .insert("root_key_count".into(), Value::from(map.len() as u64));
+            meta.insert("root_kind".into(), json!("object"));
+            meta.insert("root_key_count".into(), json!(map.len()));
+            records.push(map, 0)?;
         }
         Value::Array(items) => {
-            manifest
-                .format_metadata
-                .insert("root_kind".into(), Value::String("array".into()));
-            manifest
-                .format_metadata
-                .insert("root_array_length".into(), Value::from(items.len() as u64));
-            for (idx, item) in items.iter().enumerate() {
-                if records.len() as u32 >= ctx.limits.max_manifest_entry_count {
-                    warnings.push(format!(
-                        "JSON array record projection truncated at {}",
-                        ctx.limits.max_manifest_entry_count
-                    ));
-                    break;
-                }
-                if let Value::Object(map) = item {
-                    records.push(map.clone());
+            meta.insert("root_kind".into(), json!("array"));
+            meta.insert("root_array_length".into(), json!(items.len()));
+            for (index, item) in items.into_iter().enumerate() {
+                let record = if let Value::Object(map) = item {
+                    map
                 } else {
-                    let mut wrapper = Map::new();
-                    wrapper.insert("index".into(), Value::from(idx as u64));
-                    wrapper.insert("value".into(), item.clone());
-                    records.push(wrapper);
-                }
+                    Map::from_iter([("index".into(), json!(index)), ("value".into(), item)])
+                };
+                records.push(record, 0)?;
             }
         }
-        other => {
-            warnings.push(format!(
-                "unexpected JSON root type: {}",
-                json_type_name(other)
-            ));
-            manifest.format_metadata.insert(
-                "root_kind".into(),
-                Value::String(json_type_name(other).into()),
-            );
+        _ => {
+            return Err(IntakeError::quarantine(
+                QuarantineReason::MalformedInput,
+                "unexpected JSON root type; an object or array is required",
+            ))
         }
     }
-
-    manifest.validation_status = if warnings.is_empty() {
-        ValidationStatus::Passed
-    } else {
-        ValidationStatus::PassedWithWarnings
-    };
-    manifest.warnings.append(&mut warnings.clone());
+    let records = records.finish(&mut warnings);
     Ok(ParseOutcome {
         manifest,
         records,
-        warnings,
+        warnings: warnings.finish(),
     })
 }
 
-fn json_type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Bool(_) => "boolean",
-        Value::Number(_) => "number",
-        Value::String(_) => "string",
-        Value::Array(_) => "array",
-        Value::Object(_) => "object",
+fn depth_error() -> IntakeError {
+    IntakeError::quarantine_rule(
+        QuarantineReason::RecursionLimitExceeded,
+        "JSON nesting exceeds max_json_nesting_depth",
+        "max_json_nesting_depth",
+    )
+}
+
+struct State<'a> {
+    ctx: ParseContext<'a>,
+    failure: RefCell<Option<IntakeError>>,
+    path: RefCell<String>,
+    duplicates: RefCell<Vec<Value>>,
+    duplicate_count: Cell<u64>,
+}
+
+impl State<'_> {
+    /// Remember the intake error and stop the parser.
+    fn fail<E: Error>(&self, error: IntakeError) -> E {
+        self.failure.replace(Some(error));
+        E::custom("intake limit")
+    }
+
+    fn charge<E: Error>(&self, bytes: usize) -> Result<(), E> {
+        self.ctx
+            .guard
+            .check_time()
+            .and_then(|()| self.ctx.guard.charge_memory(bytes as u64))
+            .map_err(|err| self.fail(err))
+    }
+
+    fn check_string<E: Error>(&self, text: &str) -> Result<(), E> {
+        if text.len() > self.ctx.limits.max_json_string_length as usize {
+            return Err(self.fail(IntakeError::quarantine_rule(
+                QuarantineReason::SizeLimitExceeded,
+                "JSON string exceeds max_json_string_length",
+                "max_json_string_length",
+            )));
+        }
+        self.charge(text.len())
+    }
+
+    fn check_count<E: Error>(&self, count: u32, max: u32, rule: &str) -> Result<(), E> {
+        if count > max {
+            return Err(self.fail(IntakeError::quarantine_rule(
+                QuarantineReason::EntryLimitExceeded,
+                format!("JSON container exceeds {rule}"),
+                rule,
+            )));
+        }
+        Ok(())
+    }
+
+    fn record_duplicate(&self, conflicting: bool) {
+        self.duplicate_count.set(self.duplicate_count.get() + 1);
+        let mut listed = self.duplicates.borrow_mut();
+        if listed.len() < MAX_DUPLICATES_LISTED {
+            listed.push(json!({
+                "path": clip(&self.path.borrow()),
+                "conflicting_values": conflicting,
+            }));
+        }
     }
 }
 
-fn parse_with_duplicate_detection(
-    bytes: &[u8],
-    limits: &IntakeLimits,
-) -> Result<(Value, Vec<String>), IntakeError> {
-    // First parse with serde_json for structural validity, then walk for limits + dups.
-    let value: Value = serde_json::from_slice(bytes).map_err(|err| {
-        IntakeError::quarantine(
-            QuarantineReason::MalformedJson,
-            format!("malformed JSON: {err}"),
-        )
-    })?;
-    let mut dups = Vec::new();
-    walk_limits(&value, 0, limits, "", &mut dups)?;
-    // Duplicate-key detection via raw token scan (serde_json collapses duplicates).
-    dups.extend(scan_duplicate_keys(bytes, limits)?);
-    dups.sort();
-    dups.dedup();
-    Ok((value, dups))
-}
-
-fn walk_limits(
-    value: &Value,
+struct Node<'s, 'a> {
+    state: &'s State<'a>,
     depth: u32,
-    limits: &IntakeLimits,
-    path: &str,
-    dups: &mut Vec<String>,
-) -> Result<(), IntakeError> {
-    let _ = dups;
-    if depth > limits.max_json_nesting_depth {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::RecursionLimitExceeded,
-            "JSON nesting exceeds max_json_nesting_depth",
-            "max_json_nesting_depth",
-        ));
-    }
-    match value {
-        Value::String(s) => {
-            if s.len() > limits.max_json_string_length as usize {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::SizeLimitExceeded,
-                    "JSON string exceeds max_json_string_length",
-                    "max_json_string_length",
-                ));
-            }
-        }
-        Value::Array(items) => {
-            if items.len() > limits.max_json_array_length as usize {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::EntryLimitExceeded,
-                    "JSON array exceeds max_json_array_length",
-                    "max_json_array_length",
-                ));
-            }
-            for (i, item) in items.iter().enumerate() {
-                let child = format!("{path}[{i}]");
-                walk_limits(item, depth + 1, limits, &child, dups)?;
-            }
-        }
-        Value::Object(map) => {
-            if map.len() > limits.max_json_object_key_count as usize {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::EntryLimitExceeded,
-                    "JSON object exceeds max_json_object_key_count",
-                    "max_json_object_key_count",
-                ));
-            }
-            for (key, item) in map {
-                let child = if path.is_empty() {
-                    key.clone()
-                } else {
-                    format!("{path}.{key}")
-                };
-                walk_limits(item, depth + 1, limits, &child, dups)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
-/// Scan raw JSON text for duplicate object keys at the same nesting level.
-fn scan_duplicate_keys(bytes: &[u8], limits: &IntakeLimits) -> Result<Vec<String>, IntakeError> {
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| IntakeError::quarantine(QuarantineReason::InvalidEncoding, "invalid UTF-8"))?;
-    let mut dups = Vec::new();
-    let mut stack: Vec<BTreeSet<String>> = Vec::new();
-    let mut chars = text.chars().peekable();
-    let mut depth = 0_u32;
-    while let Some(c) = chars.next() {
-        match c {
-            '{' => {
-                depth = depth.saturating_add(1);
-                if depth > limits.max_json_nesting_depth {
-                    return Err(IntakeError::quarantine_rule(
-                        QuarantineReason::RecursionLimitExceeded,
-                        "JSON nesting exceeds max_json_nesting_depth",
-                        "max_json_nesting_depth",
-                    ));
-                }
-                stack.push(BTreeSet::new());
-            }
-            '}' => {
-                stack.pop();
-                depth = depth.saturating_sub(1);
-            }
-            '"' => {
-                let key = read_json_string(&mut chars)?;
-                // Peek for colon => object key
-                skip_ws(&mut chars);
-                if chars.peek() == Some(&':') {
-                    if let Some(set) = stack.last_mut() {
-                        if !set.insert(key.clone()) {
-                            dups.push(key);
-                        }
-                    }
-                }
-            }
-            _ => {}
+impl Node<'_, '_> {
+    fn enter<E: Error>(&self) -> Result<Self, E> {
+        if self.depth >= self.state.ctx.limits.max_json_nesting_depth {
+            return Err(self.state.fail(depth_error()));
         }
+        Ok(Node {
+            state: self.state,
+            depth: self.depth + 1,
+        })
     }
-    Ok(dups)
 }
 
-fn read_json_string(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-) -> Result<String, IntakeError> {
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Ok(out),
-            '\\' => {
-                let Some(esc) = chars.next() else {
-                    return Err(IntakeError::quarantine(
-                        QuarantineReason::MalformedJson,
-                        "invalid string escape",
-                    ));
-                };
-                match esc {
-                    '"' | '\\' | '/' => out.push(esc),
-                    'b' => out.push('\u{0008}'),
-                    'f' => out.push('\u{000c}'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    'u' => {
-                        let mut hex = String::new();
-                        for _ in 0..4 {
-                            let Some(h) = chars.next() else {
-                                return Err(IntakeError::quarantine(
-                                    QuarantineReason::MalformedJson,
-                                    "invalid unicode escape",
-                                ));
-                            };
-                            hex.push(h);
-                        }
-                        let code = u16::from_str_radix(&hex, 16).map_err(|_| {
-                            IntakeError::quarantine(
-                                QuarantineReason::MalformedJson,
-                                "invalid unicode escape",
-                            )
-                        })?;
-                        if let Some(ch) = char::from_u32(u32::from(code)) {
-                            out.push(ch);
-                        } else {
-                            out.push(char::REPLACEMENT_CHARACTER);
-                        }
-                    }
-                    _ => {
-                        return Err(IntakeError::quarantine(
-                            QuarantineReason::MalformedJson,
-                            "invalid string escape",
-                        ));
-                    }
-                }
-            }
-            other => out.push(other),
-        }
+impl<'de> DeserializeSeed<'de> for Node<'_, '_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        self.state.charge(std::mem::size_of::<Value>())?;
+        deserializer.deserialize_any(self)
     }
-    Err(IntakeError::quarantine(
-        QuarantineReason::MalformedJson,
-        "unclosed string",
-    ))
 }
 
-fn skip_ws(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while matches!(chars.peek(), Some(' ' | '\t' | '\n' | '\r')) {
-        chars.next();
+impl<'de> Visitor<'de> for Node<'_, '_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Value, E> {
+        Ok(Number::from_f64(value).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
+        self.state.check_string(value)?;
+        Ok(Value::String(value.to_string()))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let limits = self.state.ctx.limits;
+        let mut items = Vec::new();
+        let base = self.state.path.borrow().len();
+        loop {
+            self.state
+                .path
+                .borrow_mut()
+                .push_str(&format!("/{}", items.len()));
+            let next = seq.next_element_seed(self.enter()?)?;
+            self.state.path.borrow_mut().truncate(base);
+            let Some(item) = next else {
+                return Ok(Value::Array(items));
+            };
+            items.push(item);
+            self.state.check_count(
+                items.len() as u32,
+                limits.max_json_array_length,
+                "max_json_array_length",
+            )?;
+        }
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Value, A::Error> {
+        let limits = self.state.ctx.limits;
+        let child_depth = self.enter()?.depth;
+        let mut map = Map::new();
+        let mut keys = 0_u32;
+        let base = self.state.path.borrow().len();
+        while let Some(key) = access.next_key::<String>()? {
+            self.state.check_string(&key)?;
+            keys += 1;
+            self.state.check_count(
+                keys,
+                limits.max_json_object_key_count,
+                "max_json_object_key_count",
+            )?;
+            {
+                let mut path = self.state.path.borrow_mut();
+                path.push('/');
+                path.push_str(&key);
+            }
+            let value = access.next_value_seed(Node {
+                state: self.state,
+                depth: child_depth,
+            })?;
+            if let Some(previous) = map.get(&key) {
+                self.state.record_duplicate(*previous != value);
+            }
+            map.insert(key, value);
+            self.state.path.borrow_mut().truncate(base);
+        }
+        Ok(Value::Object(map))
     }
 }

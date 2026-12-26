@@ -5,6 +5,7 @@
 
 import { DomainValidationError, validateEntity } from "../domain/validate";
 import type { DomainEntity, EntityTypeName } from "../domain/types";
+import { parseIntakeOutput, type QuarantineView } from "../domain/intake";
 import { toSafeErrorView, type SafeErrorView } from "./safeError";
 
 export type BoundaryResult<T> =
@@ -51,6 +52,32 @@ export function validateEntityAtBoundary(
         fallbackMessage: "Entity validation failed at the console boundary.",
         referenceId: "boundary-exception",
       }),
+    };
+  }
+}
+
+/**
+ * Read intake output an operator selected. Messages name the field at fault and never quote
+ * the file, which can hold evidence text.
+ */
+export function readIntakeOutput(raw: string): BoundaryResult<QuarantineView> {
+  let message = "The file is not valid JSON.";
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    message = "The file is not HideEyeSaw intake output.";
+    return { ok: true, data: parseIntakeOutput(parsed) };
+  } catch (error) {
+    if (error instanceof DomainValidationError) {
+      message = `${message} ${error.message}.`;
+    }
+    return {
+      ok: false,
+      error: {
+        title: "Intake output not loaded",
+        message,
+        referenceId: "boundary-intake",
+        retryable: false,
+      },
     };
   }
 }

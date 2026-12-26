@@ -1,6 +1,19 @@
 //! Intake error types with structured quarantine classifications.
 
+use crate::lifecycle::IntakeState;
 use thiserror::Error;
+
+const MAX_DETAIL_CHARS: usize = 512;
+
+/// Bound text that may quote untrusted input to 512 characters, marking any cut.
+#[must_use]
+pub fn clip(text: &str) -> String {
+    if text.chars().nth(MAX_DETAIL_CHARS).is_none() {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(MAX_DETAIL_CHARS - 3).collect();
+    format!("{kept}...")
+}
 
 /// Structured quarantine / rejection reasons required by the intake Fortress contract.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -62,6 +75,8 @@ pub enum QuarantineReason {
     IntegrityFailure,
     /// Parser failed safely.
     ParserFailure,
+    /// A parser-specific resource limit was exceeded.
+    ParserResourceLimit,
 }
 
 impl QuarantineReason {
@@ -97,6 +112,7 @@ impl QuarantineReason {
             Self::MissingProvenance => "missing_provenance",
             Self::IntegrityFailure => "integrity_failure",
             Self::ParserFailure => "parser_failure",
+            Self::ParserResourceLimit => "parser_resource_limit",
         }
     }
 }
@@ -144,7 +160,7 @@ impl XmlPolicyClass {
             Self::UnsafeExternalReference => QuarantineReason::UnsafeExternalReference,
             Self::ExternalEntityPolicyViolation => QuarantineReason::ExternalEntityPolicyViolation,
             Self::ExternalDtdPolicyViolation => QuarantineReason::ExternalDtdPolicyViolation,
-            Self::ParserResourceLimit => QuarantineReason::MemoryLimitExceeded,
+            Self::ParserResourceLimit => QuarantineReason::ParserResourceLimit,
         }
     }
 }
@@ -218,7 +234,7 @@ impl IntakeError {
     pub fn quarantine(reason: QuarantineReason, detail: impl Into<String>) -> Self {
         Self::Quarantined {
             reason,
-            detail: detail.into(),
+            detail: clip(&detail.into()),
             rule: None,
         }
     }
@@ -232,7 +248,7 @@ impl IntakeError {
     ) -> Self {
         Self::Quarantined {
             reason,
-            detail: detail.into(),
+            detail: clip(&detail.into()),
             rule: Some(rule.into()),
         }
     }
@@ -242,16 +258,73 @@ impl IntakeError {
     pub fn reject(reason: QuarantineReason, detail: impl Into<String>) -> Self {
         Self::Rejected {
             reason,
-            detail: detail.into(),
+            detail: clip(&detail.into()),
         }
     }
 
-    /// Extract quarantine reason when present.
+    /// Structured reason for this error, when it concerns the input rather than HideEyeSaw.
     #[must_use]
-    pub const fn quarantine_reason(&self) -> Option<QuarantineReason> {
-        match self {
-            Self::Quarantined { reason, .. } | Self::Rejected { reason, .. } => Some(*reason),
-            _ => None,
+    pub fn quarantine_reason(&self) -> Option<QuarantineReason> {
+        self.disposition().reason
+    }
+
+    /// How an intake attempt that hit this error must end.
+    #[must_use]
+    pub fn disposition(&self) -> Disposition {
+        let (state, reason, rule) = match self {
+            Self::Quarantined { reason, rule, .. } => {
+                (IntakeState::Quarantined, Some(*reason), rule.clone())
+            }
+            Self::Rejected { reason, .. } => (IntakeState::Rejected, Some(*reason), None),
+            Self::Malformed(_) => (
+                IntakeState::Quarantined,
+                Some(QuarantineReason::MalformedInput),
+                None,
+            ),
+            Self::UnsafePath(_) => (
+                IntakeState::Quarantined,
+                Some(QuarantineReason::PathTraversal),
+                None,
+            ),
+            Self::Timeout { .. } => (
+                IntakeState::Quarantined,
+                Some(QuarantineReason::ProcessingTimeout),
+                Some("max_processing_time_seconds".to_string()),
+            ),
+            Self::HashMismatch { .. } => (
+                IntakeState::Rejected,
+                Some(QuarantineReason::IntegrityFailure),
+                None,
+            ),
+            Self::Unauthorized(_) => (
+                IntakeState::Rejected,
+                Some(QuarantineReason::UnauthorizedSource),
+                None,
+            ),
+            Self::MissingField(_) => (
+                IntakeState::Rejected,
+                Some(QuarantineReason::MissingProvenance),
+                None,
+            ),
+            Self::Persistence(_) | Self::Vault(_) | Self::InvalidTransition { .. } => {
+                (IntakeState::Failed, None, None)
+            }
+        };
+        Disposition {
+            state,
+            reason,
+            rule,
         }
     }
+}
+
+/// Outcome an error maps to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disposition {
+    /// Terminal lifecycle state.
+    pub state: IntakeState,
+    /// Reason, absent when HideEyeSaw itself failed.
+    pub reason: Option<QuarantineReason>,
+    /// Limit or rule that triggered the outcome.
+    pub rule: Option<String>,
 }

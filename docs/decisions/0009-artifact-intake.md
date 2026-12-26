@@ -5,33 +5,40 @@
 
 ## Context
 
-Prompts 01–05 established the monorepo, domain schemas, console shell, and local evidence vault. HideEyeSaw still needed a secure multi-format intake path that can accept EVTX, JSON, XML, ZIP, CSV, and directory trees without executing imported content, while integrating quarantine, normalized manifests, resource limits, and chain-of-custody with the vault.
+Prompts 01–05 established the monorepo, domain schemas, console shell, and evidence vault. HideEyeSaw still needed a way to take in EVTX, JSON, XML, ZIP, CSV, and directories from untrusted sources without executing them.
 
 ## Decision
 
-1. Expand `core/artifact-intake` (`hideeyesaw-artifact-intake`) into the unified secure intake pipeline, preserving the Prompt 02 `intake_artifact` / `ArtifactRecord` API for `hideeyesaw-evidence`.
-2. Treat all imported bytes as data only: no shells, interpreters, macros, formula evaluation, external XML entities/DTDs, URL fetches, or archive-member execution.
-3. Enforce configurable resource limits with safe production defaults; never disable limits via an undocumented environment variable.
-4. Keep quarantine storage separate from trusted vault blobs (`quarantine/{pending,accepted-after-review,rejected,manifests,audit}`).
-5. Emit a normalized intake manifest for every attempt (accepted, quarantined, or rejected) using schemas under `schemas/intake-manifest` and `schemas/intake-result`.
-6. Enforce an explicit intake lifecycle with audited transitions; invalid transitions fail closed.
-7. Extract ZIP members only into isolated temporary storage; never directly into trusted evidence storage.
-8. Directory traversal uses nofollow / revalidation patterns to resist symlink escapes and TOCTOU substitution.
-9. CSV formula-like values remain unchanged in raw evidence; neutralization applies only in display/export helpers.
+1. `core/artifact-intake` is the single intake pipeline, with one entry point. The Prompt 02 `intake_artifact` / `ArtifactRecord` API stays for `hideeyesaw-evidence`.
+2. Content is data. The crate starts no processes and opens no network connections, and a test scans its source for both.
+3. A vault is required. Intake opens an existing vault with its own key and never creates either, so nothing can be accepted into storage that cannot be read back.
+4. Refused content is quarantined only if it was read safely. Otherwise it is rejected with no copy kept. HideEyeSaw's own failures are `failed`, and are never blamed on the input.
+5. Files are opened relative to their parent directory's descriptor with `O_NOFOLLOW`, and compared with what was listed. A canonical-path check alone can be raced.
+6. ZIP members are expanded one at a time into scratch space, to measure and hash them. They are not stored as separate artifacts.
+7. Each attempt and each quarantined object has a hash-chained custody file, using the vault's chain format.
+8. Releasing content from quarantine does not make it evidence. It must pass intake again.
+9. Limits have safe defaults and are set only through configuration.
+
+### EVTX decoder
+
+HideEyeSaw uses its own bounded decoder for record headers and the binary XML `System` element, instead of the `evtx` crate:
+
+- Version 0.18 needs a newer Rust edition than the pinned 1.83.0 toolchain supports.
+- Version 0.8.5 can panic on hostile input and recurses without a limit. It also turns on `serde_json/preserve_order` for the whole workspace, which affects canonical serialization.
+
+The cost is narrower coverage: event data is not normalized, and manifests say so. During development, the decoder was compared with the independent Python `evtx` package on three public sample logs (4,146 records). Channel, provider, event ID, level, record ID, and timestamp agreed. Those samples are not in the repository.
 
 ## Alternatives Considered
 
-1. Fold intake into `hideeyesaw-vault` only — rejected: format parsers and quarantine workflow exceed vault CAS responsibilities.
-2. Trust file extensions for routing — rejected: Fortress requires content inspection.
-3. Mutate CSV evidence to neutralize formulas at intake — rejected: alters raw evidence; export-layer neutralization is sufficient.
-
-## Reason for Selection
-
-A dedicated intake crate keeps domain and vault contracts as SSOT while delivering Fortress-grade multi-format ingestion, quarantine, and manifests without inventing additional product names (D-002).
+1. Intake inside `hideeyesaw-vault` — rejected: parsing hostile formats does not belong with evidence storage and keys.
+2. Trusting file extensions — rejected: they are controlled by the source.
+3. Neutralizing CSV formulas at intake — rejected: it would alter evidence. Export does it.
+4. Creating a vault or key when none is given — rejected: a throwaway key would leave evidence unreadable.
+5. Rejecting a whole directory for one bad file — rejected: it would let one file block a collection.
 
 ## Consequences
 
-- CI must exercise intake security/limit/malformed matrices via `cargo test -p hideeyesaw-artifact-intake`.
-- Console Evidence view surfaces quarantine posture.
-- Decision log gains D-014 for secure artifact intake.
-- Synthetic fixtures only; no live forensic evidence or malware samples in-repo.
+- Intake runs only on Unix-like systems.
+- The vault command gains `--key-file`. Without it, an encrypted vault cannot be read after the command ends.
+- `make test` runs the malformed-input, limit, and containment tests, and checks real command output against the schemas.
+- The remaining limitations are listed in `docs/intake/artifact-intake.md`.

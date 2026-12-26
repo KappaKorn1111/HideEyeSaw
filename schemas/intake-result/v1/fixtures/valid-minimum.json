@@ -16,5 +16,8 @@
   "provenance": {
     "source": "synthetic-lab",
     "method": "fixture-load"
-  }
+  },
+  "artifact_id": "018f1a2b-3c4d-7000-8000-000000000203",
+  "manifest_reference": "018f1a2b-3c4d-7000-8000-000000000101",
+  "chain_of_custody_reference": "custody://018f1a2b-3c4d-7000-8000-000000000201"
 }

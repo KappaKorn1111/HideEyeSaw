@@ -57,4 +57,4 @@ API payloads are validated with Prompt 03 domain validators (`validateEntityAtBo
 
 ## Security
 
-The console does not collect credentials, auto-send evidence externally, execute imports, or expose private keys. High-impact update actions require an explicit confirmation dialog. Offline mode disables remote actions without silently queueing sensitive work. The Evidence page surfaces intake quarantine posture (pending / accepted-after-review / rejected) and any limit that triggered quarantine when present.
+The console does not collect credentials, auto-send evidence externally, execute imports, or expose private keys. High-impact update actions require an explicit confirmation dialog. Offline mode disables remote actions without silently queueing sensitive work. The Evidence page reads intake output that the operator selects, in the browser only, and shows each quarantined or rejected input with its reason and triggering limit. Until a file is loaded it says "Not loaded" rather than showing zeros.

@@ -42,7 +42,9 @@ Evidence is rejected before validated storage when SHA-256, source, provenance, 
 ## CLI
 
 ```bash
-cargo run -p hideeyesaw-vault -- /path/to/vault -- <command.json|->
+cargo run -p hideeyesaw-vault --bin hideeyesaw-vault -- /path/to/vault --key-file /path/to/key <command.json|->
 ```
+
+The key file holds 32 raw bytes or 64 hex characters, is readable only by its owner, and must be kept outside the vault. Use the same file for `hideeyesaw-intake` (`vault_key_file`). Without `--key-file` the key is random and lasts for one run, so an encrypted vault cannot be read afterwards.
 
 Commands are typed `VaultCommand` documents. Results are `CommandResult` JSON without secrets or raw evidence content in retrieve summaries.

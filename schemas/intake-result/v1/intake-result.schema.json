@@ -33,12 +33,16 @@
     },
     "source_reference": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 2048
+      "maxLength": 4096
     },
     "source_type": {
       "type": "string",
-      "enum": ["file", "archive", "directory", "bytes"]
+      "enum": [
+        "file",
+        "archive",
+        "directory",
+        "bytes"
+      ]
     },
     "detected_media_type": {
       "type": "string",
@@ -67,11 +71,21 @@
     },
     "validation_status": {
       "type": "string",
-      "enum": ["passed", "passed_with_warnings", "failed", "pending"]
+      "enum": [
+        "passed",
+        "passed_with_warnings",
+        "failed",
+        "pending"
+      ]
     },
     "quarantine_status": {
       "type": "string",
-      "enum": ["none", "pending", "accepted_after_review", "rejected"]
+      "enum": [
+        "none",
+        "pending",
+        "accepted_after_review",
+        "rejected"
+      ]
     },
     "lifecycle_state": {
       "type": "string",
@@ -106,9 +120,7 @@
       "maxItems": 10000
     },
     "quarantine_reason": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128
+      "$ref": "urn:hideeyesaw:schema:intake-manifest:v1#/$defs/quarantineReason"
     },
     "triggered_limit": {
       "type": "string",
@@ -119,9 +131,7 @@
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
     },
     "manifest_reference": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 2048
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
     },
     "chain_of_custody_reference": {
       "type": "string",
@@ -131,5 +141,81 @@
     "quarantine_id": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "lifecycle_state": {
+            "const": "accepted"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "artifact_id",
+          "manifest_reference",
+          "chain_of_custody_reference"
+        ],
+        "properties": {
+          "quarantine_status": {
+            "const": "none"
+          },
+          "validation_status": {
+            "enum": [
+              "passed",
+              "passed_with_warnings"
+            ]
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "artifact_id"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle_state": {
+            "const": "quarantined"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "quarantine_id",
+          "quarantine_reason",
+          "sha256"
+        ],
+        "properties": {
+          "quarantine_status": {
+            "const": "pending"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "lifecycle_state": {
+            "const": "rejected"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "quarantine_reason"
+        ],
+        "properties": {
+          "quarantine_status": {
+            "const": "rejected"
+          }
+        }
+      }
+    }
+  ]
 }

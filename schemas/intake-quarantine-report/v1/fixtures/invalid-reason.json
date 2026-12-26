@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0.0",
+  "generated_at": "2024-06-01T12:00:00Z",
+  "pending_count": 1,
+  "accepted_after_review_count": 0,
+  "rejected_count": 0,
+  "records": [
+    {
+      "schema_version": "1.0.0",
+      "quarantine_id": "018f1a2b-3c4d-7000-8000-000000000301",
+      "intake_request_id": "018f1a2b-3c4d-7000-8000-000000000302",
+      "case_id": "CASE-001",
+      "original_source_reference": "fixtures/rows.csv",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "size_bytes": 64,
+      "detected_type": "text/csv",
+      "quarantine_reason": "looks_odd",
+      "triggered_rule": "max_csv_row_count",
+      "timestamp": "2024-06-01T12:00:00Z",
+      "actor_id": "analyst-01",
+      "review_status": "pending",
+      "content_relative_path": "pending/018f1a2b-3c4d-7000-8000-000000000301.bin",
+      "audit_event_id": "018f1a2b-3c4d-7000-8000-000000000303"
+    }
+  ]
+}
