@@ -8,7 +8,7 @@ ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 export PATH := $(HOME)/.local/bin:$(PATH)
 
 .PHONY: setup format lint typecheck test build check \
-	schemas-check schemas-test schemas-compatibility \
+	schemas-check schemas-test schemas-compatibility schemas-migrate \
 	firmware-check firmware-build firmware-test firmware-size \
 	virtual-check virtual-boot-test virtual-update-test virtual-rollback-test virtual-test \
 	security-check ci clean
@@ -40,6 +40,7 @@ test:
 	cargo test --workspace --all-targets
 	pnpm test
 	$(MAKE) schemas-test
+	$(MAKE) schemas-migrate
 	$(MAKE) virtual-test
 	$(MAKE) security-check
 
@@ -59,6 +60,7 @@ check:
 	pnpm typecheck
 	$(MAKE) schemas-check
 	$(MAKE) schemas-compatibility
+	$(MAKE) schemas-migrate
 	$(MAKE) firmware-check
 	$(MAKE) virtual-check
 	$(MAKE) security-check
@@ -74,6 +76,10 @@ schemas-test:
 schemas-compatibility:
 	@echo "+ schemas-compatibility"
 	python3 $(ROOT)/scripts/schemas_compatibility.py
+
+schemas-migrate:
+	@echo "+ schemas-migrate"
+	python3 $(ROOT)/scripts/schemas_migrate_test.py
 
 firmware-check:
 	@echo "+ firmware-check"
@@ -121,6 +127,7 @@ ci:
 	$(MAKE) test
 	$(MAKE) build
 	$(MAKE) schemas-test
+	$(MAKE) schemas-migrate
 	$(MAKE) firmware-test
 	$(MAKE) firmware-size
 	$(MAKE) virtual-test

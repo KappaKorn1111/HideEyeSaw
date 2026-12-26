@@ -1,0 +1,85 @@
+{
+  "fixture_id": "compat-case-v1-001",
+  "description": "Historical valid v1 case payload must remain readable.",
+  "schema_id": "urn:hideeyesaw:schema:case:v1",
+  "expected_validation": "valid",
+  "expected_lifecycle_state": "draft",
+  "expected_migration_result": {
+    "migrated": false,
+    "from_version": "1.0.0",
+    "to_version": "1.0.0",
+    "preserved_id": "018f1a2b-3c4d-7000-8000-000000000001"
+  },
+  "expected_normalized_output": {
+    "id": "018f1a2b-3c4d-7000-8000-000000000001",
+    "entity_type": "case",
+    "schema_version": "1.0.0",
+    "created_at": "2024-06-01T12:00:00Z",
+    "updated_at": "2024-06-01T12:01:00Z",
+    "lifecycle_state": "draft",
+    "labels": {
+      "env": "lab"
+    },
+    "metadata": {
+      "synthetic": true
+    },
+    "title": "Synthetic lab case",
+    "description": "Authorized synthetic investigation container",
+    "case_type": "security_validation",
+    "priority": "medium",
+    "scope": {
+      "authorization_reference": "AUTH-LAB-001",
+      "systems": [
+        "hes-devkit-virtual"
+      ],
+      "environments": [
+        "lab"
+      ]
+    },
+    "owner_reference": "analyst-1",
+    "artifact_ids": [
+      "018f1a2b-3c4d-7000-8000-000000000002"
+    ],
+    "evidence_ids": [
+      "018f1a2b-3c4d-7000-8000-000000000001"
+    ],
+    "detection_ids": [],
+    "timeline_event_ids": []
+  },
+  "payload": {
+    "id": "018f1a2b-3c4d-7000-8000-000000000001",
+    "entity_type": "case",
+    "schema_version": "1.0.0",
+    "created_at": "2024-06-01T12:00:00Z",
+    "updated_at": "2024-06-01T12:01:00Z",
+    "lifecycle_state": "draft",
+    "labels": {
+      "env": "lab"
+    },
+    "metadata": {
+      "synthetic": true
+    },
+    "title": "Synthetic lab case",
+    "description": "Authorized synthetic investigation container",
+    "case_type": "security_validation",
+    "priority": "medium",
+    "scope": {
+      "authorization_reference": "AUTH-LAB-001",
+      "systems": [
+        "hes-devkit-virtual"
+      ],
+      "environments": [
+        "lab"
+      ]
+    },
+    "owner_reference": "analyst-1",
+    "artifact_ids": [
+      "018f1a2b-3c4d-7000-8000-000000000002"
+    ],
+    "evidence_ids": [
+      "018f1a2b-3c4d-7000-8000-000000000001"
+    ],
+    "detection_ids": [],
+    "timeline_event_ids": []
+  }
+}

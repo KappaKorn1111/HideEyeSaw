@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:detection:v1",
+  "title": "HideEyeSaw Detection",
+  "description": "Rule-based or analyst-reviewed identification of an observable condition.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "rule_id",
+    "rule_version",
+    "source_artifact_ids",
+    "evidence_ids",
+    "detection_type",
+    "severity",
+    "confidence",
+    "title",
+    "explanation"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "detection"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "new",
+        "triaged",
+        "confirmed",
+        "false_positive",
+        "dismissed",
+        "archived"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "rule_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "rule_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "source_artifact_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "evidence_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "detection_type": {
+      "type": "string",
+      "enum": [
+        "rule_match",
+        "correlation",
+        "anomaly",
+        "integrity_failure",
+        "update_failure",
+        "policy_violation",
+        "analyst_finding"
+      ]
+    },
+    "severity": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/severity"
+    },
+    "confidence": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/confidence"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "explanation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 8192
+    },
+    "analyst_decision": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "confirmed",
+        "false_positive",
+        "dismissed"
+      ]
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "detection",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "new",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "rule_id": "rule.lab.demo",
+      "rule_version": "1.0.0",
+      "source_artifact_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000002"
+      ],
+      "evidence_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000001"
+      ],
+      "detection_type": "rule_match",
+      "severity": "medium",
+      "confidence": 0.8,
+      "title": "Synthetic detection",
+      "explanation": "Matched synthetic lab indicator against fixture evidence."
+    }
+  ],
+  "anyOf": [
+    {
+      "properties": {
+        "source_artifact_ids": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "source_artifact_ids"
+      ]
+    },
+    {
+      "properties": {
+        "evidence_ids": {
+          "minItems": 1
+        }
+      },
+      "required": [
+        "evidence_ids"
+      ]
+    }
+  ]
+}

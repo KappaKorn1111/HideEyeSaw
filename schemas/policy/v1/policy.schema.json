@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:policy:v1",
+  "title": "HideEyeSaw Policy",
+  "description": "Versioned authorization and control rule.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "policy_type",
+    "subject",
+    "action",
+    "resource",
+    "effect",
+    "conditions",
+    "priority",
+    "version",
+    "created_by"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "policy"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "active",
+        "expired",
+        "revoked",
+        "archived"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "policy_type": {
+      "type": "string",
+      "enum": [
+        "access",
+        "evidence",
+        "sandbox",
+        "update",
+        "build",
+        "export",
+        "retention",
+        "ai_permission"
+      ]
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "action": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "resource": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "effect": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ]
+    },
+    "conditions": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "created_by": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "expires_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "policy",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "draft",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "policy_type": "evidence",
+      "subject": "role:analyst",
+      "action": "evidence.seal",
+      "resource": "evidence:*",
+      "effect": "require_approval",
+      "conditions": {
+        "environment": "lab"
+      },
+      "priority": 100,
+      "version": "1.0.0",
+      "created_by": "security-admin"
+    }
+  ]
+}

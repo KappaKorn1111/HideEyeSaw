@@ -1,0 +1,25 @@
+{
+  "id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "entity_type": "timeline_event",
+  "schema_version": "1.0.0",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:01:00Z",
+  "lifecycle_state": "recorded",
+  "labels": {
+    "env": "lab"
+  },
+  "metadata": {
+    "synthetic": true
+  },
+  "event_type": "process_start",
+  "observed_at": "2024-06-01T12:00:00Z",
+  "timestamp_quality": "guess",
+  "source_reference": "evidence:018f1a2b-3c4d-7000-8000-000000000001",
+  "description": "Synthetic process start timeline event",
+  "related_entity_ids": [
+    "018f1a2b-3c4d-7000-8000-000000000001",
+    "018f1a2b-3c4d-7000-8000-000000000002"
+  ],
+  "confidence": 1.0,
+  "source_timestamp_raw": "2024-06-01T12:00:00+00:00"
+}

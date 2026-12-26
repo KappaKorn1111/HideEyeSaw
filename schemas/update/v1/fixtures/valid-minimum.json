@@ -1,0 +1,37 @@
+{
+  "id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "entity_type": "update",
+  "schema_version": "1.0.0",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:01:00Z",
+  "lifecycle_state": "draft",
+  "labels": {
+    "env": "lab"
+  },
+  "metadata": {
+    "synthetic": true
+  },
+  "package_version": "0.1.0",
+  "package_type": "firmware",
+  "target_device_family": "hes-devkit",
+  "compatible_hardware_revisions": [
+    "rev-a",
+    "rev-b"
+  ],
+  "artifact_ids": [
+    "018f1a2b-3c4d-7000-8000-000000000002"
+  ],
+  "package_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "signature_metadata": {
+    "algorithm": "ed25519",
+    "public_key_id": "lab-signing-key-1",
+    "signature_present": true,
+    "signature_valid": false
+  },
+  "release_notes": "Synthetic draft update for schema validation.",
+  "rollback_policy": {
+    "strategy": "previous_known_good",
+    "automatic": true,
+    "max_attempts": 2
+  }
+}

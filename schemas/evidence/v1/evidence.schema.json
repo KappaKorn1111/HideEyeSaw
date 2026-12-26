@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:evidence:v1",
+  "title": "HideEyeSaw Evidence",
+  "description": "Authoritative observation extracted from an Artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "artifact_id",
+    "evidence_type",
+    "location",
+    "observed_at",
+    "observation",
+    "provenance",
+    "confidence"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "evidence"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "observed",
+        "reviewed",
+        "sealed",
+        "rejected",
+        "archived"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "artifact_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "evidence_type": {
+      "type": "string",
+      "enum": [
+        "event",
+        "file_observation",
+        "process_observation",
+        "account_observation",
+        "registry_observation",
+        "network_observation",
+        "configuration_observation",
+        "firmware_observation",
+        "update_observation",
+        "analyst_note",
+        "derived_observation"
+      ]
+    },
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "event_id",
+            "record_number",
+            "byte_offset",
+            "path",
+            "structured_field"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    "observed_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "summary",
+        "derived"
+      ],
+      "properties": {
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "derived": {
+          "type": "boolean"
+        },
+        "details": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "provenance": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/provenance"
+    },
+    "confidence": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/confidence"
+    },
+    "case_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "related_entity_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList"
+    },
+    "source_record_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "content_digest": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "redaction_status": {
+      "type": "string",
+      "enum": [
+        "none",
+        "partial",
+        "full"
+      ]
+    },
+    "supersedes_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "correction_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "sealed_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "sealed_record_hash": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "previous_seal_hash": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "evidence",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "observed",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "artifact_id": "018f1a2b-3c4d-7000-8000-000000000002",
+      "evidence_type": "event",
+      "location": {
+        "kind": "event_id",
+        "value": "EVT-42"
+      },
+      "observed_at": "2024-06-01T12:00:00Z",
+      "observation": {
+        "summary": "Synthetic process start observed in lab fixture",
+        "derived": false,
+        "details": {
+          "process": "demo.exe"
+        }
+      },
+      "provenance": {
+        "source": "artifact:018f1a2b-3c4d-7000-8000-000000000002",
+        "method": "parser-v1",
+        "recorded_at": "2024-06-01T12:00:00Z",
+        "actor_id": "job-parser"
+      },
+      "confidence": 0.9
+    }
+  ]
+}

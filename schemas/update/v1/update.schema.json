@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:update:v1",
+  "title": "HideEyeSaw Update",
+  "description": "Software, firmware, configuration, or recovery package.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "entity_type",
+    "schema_version",
+    "created_at",
+    "updated_at",
+    "lifecycle_state",
+    "labels",
+    "metadata",
+    "package_version",
+    "package_type",
+    "target_device_family",
+    "compatible_hardware_revisions",
+    "artifact_ids",
+    "package_sha256",
+    "signature_metadata",
+    "release_notes",
+    "rollback_policy"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "entity_type": {
+      "type": "string",
+      "const": "update"
+    },
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "lifecycle_state": {
+      "type": "string",
+      "enum": [
+        "draft",
+        "built",
+        "signed",
+        "verified",
+        "staged",
+        "installing",
+        "healthy",
+        "failed",
+        "rolled_back",
+        "rejected",
+        "revoked"
+      ]
+    },
+    "labels": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/labels"
+    },
+    "metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "package_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "package_type": {
+      "type": "string",
+      "enum": [
+        "firmware",
+        "bootloader",
+        "kernel",
+        "root_filesystem",
+        "application",
+        "configuration",
+        "recovery",
+        "combined"
+      ]
+    },
+    "target_device_family": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "compatible_hardware_revisions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "artifact_ids": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityIdList",
+      "minItems": 1
+    },
+    "package_sha256": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "signature_metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "public_key_id",
+        "signature_present",
+        "signature_valid"
+      ],
+      "properties": {
+        "algorithm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "public_key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "signature_present": {
+          "type": "boolean"
+        },
+        "signature_valid": {
+          "type": "boolean"
+        }
+      }
+    },
+    "release_notes": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "rollback_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "strategy",
+        "automatic",
+        "max_attempts"
+      ],
+      "properties": {
+        "strategy": {
+          "type": "string",
+          "enum": [
+            "previous_known_good",
+            "factory_image",
+            "manual",
+            "none_explicit"
+          ]
+        },
+        "automatic": {
+          "type": "boolean"
+        },
+        "max_attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        }
+      }
+    },
+    "failure": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/errorObject"
+    },
+    "downgrade_permitted": {
+      "type": "boolean"
+    }
+  },
+  "examples": [
+    {
+      "id": "018f1a2b-3c4d-7000-8000-000000000001",
+      "entity_type": "update",
+      "schema_version": "1.0.0",
+      "created_at": "2024-06-01T12:00:00Z",
+      "updated_at": "2024-06-01T12:01:00Z",
+      "lifecycle_state": "draft",
+      "labels": {
+        "env": "lab"
+      },
+      "metadata": {
+        "synthetic": true
+      },
+      "package_version": "0.1.0",
+      "package_type": "firmware",
+      "target_device_family": "hes-devkit",
+      "compatible_hardware_revisions": [
+        "rev-a",
+        "rev-b"
+      ],
+      "artifact_ids": [
+        "018f1a2b-3c4d-7000-8000-000000000002"
+      ],
+      "package_sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "signature_metadata": {
+        "algorithm": "ed25519",
+        "public_key_id": "lab-signing-key-1",
+        "signature_present": true,
+        "signature_valid": false
+      },
+      "release_notes": "Synthetic draft update for schema validation.",
+      "rollback_policy": {
+        "strategy": "previous_known_good",
+        "automatic": true,
+        "max_attempts": 2
+      }
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "entity_type": "evidence",
+  "schema_version": "1.0.0",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:01:00Z",
+  "lifecycle_state": "observed",
+  "labels": {
+    "env": "lab"
+  },
+  "metadata": {
+    "synthetic": true
+  },
+  "artifact_id": "018f1a2b-3c4d-7000-8000-000000000002",
+  "evidence_type": "event",
+  "location": {
+    "kind": "event_id",
+    "value": "EVT-42"
+  },
+  "observed_at": "2024-06-01T12:00:00Z",
+  "observation": {
+    "summary": "Synthetic process start observed in lab fixture",
+    "derived": false,
+    "details": {
+      "process": "demo.exe"
+    }
+  },
+  "provenance": {
+    "source": "artifact:018f1a2b-3c4d-7000-8000-000000000002",
+    "method": "parser-v1",
+    "recorded_at": "2024-06-01T12:00:00Z",
+    "actor_id": "job-parser"
+  },
+  "confidence": 0.9,
+  "hack": true
+}

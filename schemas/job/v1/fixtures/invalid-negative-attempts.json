@@ -1,0 +1,27 @@
+{
+  "id": "018f1a2b-3c4d-7000-8000-000000000001",
+  "entity_type": "job",
+  "schema_version": "1.0.0",
+  "created_at": "2024-06-01T12:00:00Z",
+  "updated_at": "2024-06-01T12:01:00Z",
+  "lifecycle_state": "queued",
+  "labels": {
+    "env": "lab"
+  },
+  "metadata": {
+    "synthetic": true
+  },
+  "job_type": "validate",
+  "input_entity_ids": [
+    "018f1a2b-3c4d-7000-8000-000000000002"
+  ],
+  "output_entity_ids": [],
+  "requested_by": "analyst-1",
+  "priority": "medium",
+  "attempt_count": -1,
+  "resource_limits": {
+    "timeout_seconds": 300,
+    "max_memory_mb": 512,
+    "max_cpu_percent": 50
+  }
+}
