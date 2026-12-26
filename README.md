@@ -92,6 +92,8 @@ docs/                 Charter, domain model, security, ADRs, operations
 - Domain model: `docs/domain/domain-model.md`
 - Schema versioning: `docs/domain/schema-versioning.md`
 - Evidence immutability: `docs/domain/evidence-immutability.md`
+- Console shell: `docs/console/console-shell.md`
+- Console accessibility: `docs/console/accessibility.md`
 - Decision log: `docs/architecture/decision-log.md`
 - Risk/dependency register: `docs/architecture/risk-and-dependency-register.md`
 - Architecture: `ARCHITECTURE.md`

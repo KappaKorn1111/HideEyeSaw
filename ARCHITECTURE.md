@@ -7,7 +7,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 | Area | Path | Responsibility |
 |---|---|---|
 | Defensive core | `core/*` | Domain model, evidence, detection, timeline, scoring, policy, orchestration, reporting, update validation |
-| Operator console | `console/` | Local UI shell for boundaries, loop status, Fortress summary |
+| Operator console | `console/` | Terminal-inspired accessible shell: Analysis/Engineering/Cases/Evidence/Lab/Updates |
 | Firmware | `firmware/` | Target manifests, boot metadata, SWUpdate definitions, deterministic build metadata |
 | Virtual hardware | `virtual-hardware/` | Device definitions, QEMU/Renode descriptors, scenario harness |
 | Rules | `rules/` | Sigma + `custom/` detection rules, rule schemas, fixtures |
@@ -61,6 +61,18 @@ See `docs/domain/` and ADR 0006.
 4. Exercise virtual scenarios (install / reject / interrupt / rollback)
 5. Require human approval for production update
 6. Verify health; roll back on failure
+
+## Operator Console Shell
+
+The TypeScript console (`console/`) provides:
+
+- Application shell with header, responsive navigation, main content, and status bar
+- Centralized status mapping (label + icon + description; color never alone)
+- Shared loading / empty / error / offline / unauthorized / not-found states
+- Domain validation at the API boundary; safe error redaction
+- Keyboard navigation, focus management, and accessibility tests
+
+See `docs/console/console-shell.md`, `docs/console/accessibility.md`, and ADR 0007.
 
 ## AI Permissions
 
