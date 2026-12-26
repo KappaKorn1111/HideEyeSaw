@@ -1,12 +1,19 @@
 //! Quarantine workflow — separate from trusted evidence storage.
 
 use crate::error::{IntakeError, QuarantineReason};
+use crate::pipeline::IntakeConfig;
 use chrono::{DateTime, Utc};
+use hideeyesaw_policy::{
+    Action, Caller, DecisionEffect, EnforcementPoint, ReasonCode, ResourceAttributes, ResourceType,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Metadata key of the case a quarantined input belongs to.
+const CASE_ID: &str = "case_id";
 
 /// Quarantine review status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,7 +128,7 @@ impl QuarantineStore {
     ///
     /// # Errors
     /// Returns rejection or persistence errors.
-    pub fn store_pending(
+    pub(crate) fn store_pending(
         &self,
         intake_request_id: &str,
         source_reference: &str,
@@ -131,6 +138,7 @@ impl QuarantineStore {
         reason: QuarantineReason,
         triggered_rule: Option<&str>,
         actor_id: &str,
+        case_id: &str,
         original_artifact_id: Option<&str>,
         content: Option<&[u8]>,
     ) -> Result<QuarantineRecord, IntakeError> {
@@ -173,7 +181,7 @@ impl QuarantineStore {
             review_status: ReviewStatus::Pending,
             content_relative_path: Some(format!("pending/{content_name}")),
             audit_event_id: audit_event_id.clone(),
-            metadata: Map::new(),
+            metadata: Map::from_iter([(CASE_ID.to_string(), json!(case_id))]),
         };
         self.write_record(&record)?;
         self.append_audit(
@@ -190,7 +198,7 @@ impl QuarantineStore {
     ///
     /// # Errors
     /// Returns persistence or validation errors.
-    pub fn release(
+    pub(crate) fn release(
         &self,
         quarantine_id: &str,
         actor_id: &str,
@@ -248,7 +256,7 @@ impl QuarantineStore {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn reject(
+    pub(crate) fn reject(
         &self,
         quarantine_id: &str,
         actor_id: &str,
@@ -291,7 +299,10 @@ impl QuarantineStore {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn load_record(&self, quarantine_id: &str) -> Result<QuarantineRecord, IntakeError> {
+    pub(crate) fn load_record(&self, quarantine_id: &str) -> Result<QuarantineRecord, IntakeError> {
+        // The id becomes part of a path.
+        uuid::Uuid::parse_str(quarantine_id)
+            .map_err(|_| IntakeError::UnsafePath("quarantine_id must be a UUID".into()))?;
         let path = self
             .root
             .join("manifests")
@@ -306,7 +317,7 @@ impl QuarantineStore {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn list_pending(&self) -> Result<Vec<String>, IntakeError> {
+    pub(crate) fn list_pending(&self) -> Result<Vec<String>, IntakeError> {
         let mut ids = Vec::new();
         let dir = self.root.join("manifests");
         for entry in fs::read_dir(&dir)
@@ -370,4 +381,120 @@ impl QuarantineStore {
         fs::write(&path, text)
             .map_err(|err| IntakeError::Persistence(format!("audit write: {err}")))
     }
+}
+
+/// List the pending quarantine ids the caller may inspect.
+///
+/// # Errors
+/// Returns persistence errors.
+pub fn list_quarantine(
+    config: &IntakeConfig,
+    caller: impl Into<Caller>,
+) -> Result<Vec<String>, IntakeError> {
+    let caller = caller.into();
+    let store = QuarantineStore::open(&config.quarantine_root)?;
+    let mut visible = Vec::new();
+    for id in store.list_pending()? {
+        let action = Action::EvidenceInspect;
+        let decision = config.authorization.decide(
+            &caller,
+            action,
+            resource(&store.load_record(&id)?),
+            &[],
+            action.as_str(),
+            EnforcementPoint::Intake,
+        );
+        if decision.effect == DecisionEffect::Allow {
+            visible.push(id);
+        }
+    }
+    Ok(visible)
+}
+
+/// Release quarantined input. Needs human approval.
+///
+/// # Errors
+/// Returns when not permitted, not yet approved, or not pending.
+pub fn release_quarantine(
+    config: &IntakeConfig,
+    caller: impl Into<Caller>,
+    quarantine_id: &str,
+    justification: &str,
+) -> Result<QuarantineRecord, IntakeError> {
+    let (store, actor_id) = authorize_review(
+        config,
+        &caller.into(),
+        Action::EvidenceRelease,
+        quarantine_id,
+        justification,
+    )?;
+    store.release(quarantine_id, &actor_id, justification)
+}
+
+/// Reject quarantined input, keeping its audit trail.
+///
+/// # Errors
+/// Returns when not permitted.
+pub fn reject_quarantine(
+    config: &IntakeConfig,
+    caller: impl Into<Caller>,
+    quarantine_id: &str,
+    justification: &str,
+) -> Result<QuarantineRecord, IntakeError> {
+    let (store, actor_id) = authorize_review(
+        config,
+        &caller.into(),
+        Action::EvidenceReject,
+        quarantine_id,
+        justification,
+    )?;
+    store.reject(quarantine_id, &actor_id, justification)
+}
+
+fn authorize_review(
+    config: &IntakeConfig,
+    caller: &Caller,
+    action: Action,
+    quarantine_id: &str,
+    justification: &str,
+) -> Result<(QuarantineStore, String), IntakeError> {
+    let store = QuarantineStore::open(&config.quarantine_root)?;
+    let record = store.load_record(quarantine_id).inspect_err(|_| {
+        config.authorization.refuse(
+            caller,
+            action.as_str(),
+            ResourceType::Evidence.as_str(),
+            quarantine_id,
+            ReasonCode::UnknownResource,
+            EnforcementPoint::Intake,
+        );
+    })?;
+    let subject = config.authorization.authorize(
+        caller,
+        action,
+        resource(&record),
+        &[format!("justification:{justification}")],
+        action.as_str(),
+        EnforcementPoint::Intake,
+    )?;
+    Ok((store, subject.subject_id))
+}
+
+/// Records written before cases were stored have none, which denies access.
+fn resource(record: &QuarantineRecord) -> ResourceAttributes {
+    let mut resource = ResourceAttributes::new(
+        ResourceType::Evidence,
+        &record.quarantine_id,
+        record.review_status.as_str(),
+        record.timestamp,
+    );
+    resource.case_reference = record
+        .metadata
+        .get(CASE_ID)
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if record.review_status != ReviewStatus::AcceptedAfterReview {
+        resource.quarantine_status = Some("quarantined".into());
+    }
+    resource
 }

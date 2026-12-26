@@ -133,6 +133,9 @@ pub struct AuthorizationScope {
     pub case_id: String,
     /// Actor performing intake.
     pub actor_id: String,
+    /// Approval held for this intake, when a policy required one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
     /// Authorized root path for directory intake (canonical intent).
     pub authorized_root: Option<String>,
     /// Whether encrypted archives are explicitly authorized.

@@ -3,17 +3,15 @@
 use crate::error::IntakeError;
 use crate::types::IntakeRequest;
 use hideeyesaw_domain::{ArtifactKind, ArtifactSourceType, AuditLog, Sha256Hex};
-use hideeyesaw_vault::{
-    ActorType, EncryptionConfig, IngestRequest, KeyMaterial, MemoryKeyProvider, TimestampQuality,
-    Vault,
-};
+use hideeyesaw_vault::{IngestRequest, KeyMaterial, MemoryKeyProvider, TimestampQuality, Vault};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Store accepted bytes into an existing or newly initialized vault root.
+/// Store accepted bytes into an existing vault, which authorizes the actor
+/// against its own subjects and policies.
 ///
-/// Uses fixture-plaintext encryption when the vault is created for synthetic tests.
-/// Production callers should pre-initialize the vault with required encryption.
+/// Only fixture-plaintext vaults are supported: intake holds no vault key, so
+/// anything it encrypted could never be read back.
 ///
 /// # Errors
 /// Returns vault-mapped intake errors.
@@ -41,20 +39,13 @@ pub fn store_accepted_in_vault(
         1,
     ));
 
-    let db = vault_root.join("metadata").join("vault.db");
-    let mut vault = if db.is_file() {
-        Vault::open(vault_root, keys, audit, 64 * 1024 * 1024)
-            .map_err(|err| IntakeError::Vault(err.to_string()))?
-    } else {
-        Vault::initialize_vault(
-            vault_root,
-            EncryptionConfig::synthetic_fixture_plaintext(),
-            keys,
-            audit,
-            64 * 1024 * 1024,
-        )
-        .map_err(|err| IntakeError::Vault(err.to_string()))?
-    };
+    let mut vault = Vault::open(vault_root, keys, audit, 64 * 1024 * 1024)
+        .map_err(|err| IntakeError::Vault(err.to_string()))?;
+    if vault.encryption_config().encryption_enabled {
+        return Err(IntakeError::Vault(
+            "intake has no key for this encrypted vault; ingest through the vault instead".into(),
+        ));
+    }
 
     let ingest = IngestRequest {
         filename: request.declared_filename.clone(),
@@ -76,8 +67,7 @@ pub fn store_accepted_in_vault(
         acquisition_tool: "hideeyesaw-intake".into(),
         acquisition_tool_version: crate::types::PARSER_VERSION.to_string(),
         acquisition_host_reference: "local".into(),
-        actor_id: request.authorization.actor_id.clone(),
-        actor_type: ActorType::Service,
+        caller: request.authorization.actor_id.as_str().into(),
         notes: request.notes.clone(),
         labels: Default::default(),
     };

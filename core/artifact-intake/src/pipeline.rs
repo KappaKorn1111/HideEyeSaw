@@ -16,10 +16,14 @@ use crate::types::{
     DetectedFormat, IntakeRequest, IntakeResult, IntegrityStatus, QuarantineStatus, SourceType,
     ValidationStatus,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{AuditEvent, AuditLog, AuditOutcome};
-use hideeyesaw_policy::{authorize_evidence_ingest, AuthorizationServices, EnforcementPoint};
-use serde_json::{Map, Value};
+use hideeyesaw_policy::{
+    content_scope, Action, AuthorizationServices, Caller, EnforcementPoint, ResourceAttributes,
+    ResourceType,
+};
+use hideeyesaw_vault::redact_source_reference;
+use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -36,10 +40,15 @@ pub struct IntakeConfig {
     pub vault_root: Option<PathBuf>,
     /// Optional CSV delimiter override.
     pub csv_delimiter: Option<u8>,
+    /// Subjects, policies, approvals and decision log of this workspace.
+    pub authorization: AuthorizationServices,
 }
 
 impl IntakeConfig {
     /// Build config with production limits under a workspace root.
+    ///
+    /// Nobody can use the workspace until `<workspace>/authorization.db` is
+    /// bootstrapped.
     ///
     /// # Errors
     /// Returns persistence errors when directories cannot be created.
@@ -57,6 +66,7 @@ impl IntakeConfig {
             temp_root,
             vault_root: None,
             csv_delimiter: None,
+            authorization: AuthorizationServices::open(workspace.join("authorization.db"))?,
         })
     }
 }
@@ -84,34 +94,71 @@ pub fn intake(
     config: &IntakeConfig,
     audit: &AuditLog,
 ) -> Result<IntakeBundle, IntakeError> {
+    authorize(request, config, audit)?;
+    run(request, config, audit)
+}
+
+/// Check that the actor may add evidence to the declared case, before anything
+/// is read from the source.
+fn authorize(
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    audit: &AuditLog,
+) -> Result<(), IntakeError> {
+    request
+        .authorization
+        .validate()
+        .map_err(IntakeError::Unauthorized)?;
+    let caller = Caller {
+        actor_id: request.authorization.actor_id.clone(),
+        approval_id: request.authorization.approval_id.clone(),
+    };
+    let mut described = request.clone();
+    described.authorization.approval_id = None;
+    let resource = ResourceAttributes::new(
+        ResourceType::Evidence,
+        redact_source_reference(&request.source_reference),
+        IntakeState::Received.as_str(),
+        DateTime::UNIX_EPOCH,
+    )
+    .in_case(&request.authorization.case_id);
+    let authorized = config.authorization.authorize(
+        &caller,
+        Action::EvidenceIngest,
+        resource,
+        &[content_scope(&json!(described))?],
+        Action::EvidenceIngest.as_str(),
+        EnforcementPoint::Intake,
+    );
+    if let Err(err) = authorized {
+        audit.record(AuditEvent {
+            actor_id: caller.actor_id,
+            action: "intake.authorize".into(),
+            occurred_at: Utc::now(),
+            outcome: AuditOutcome::Denied,
+            reason: Some(err.to_string()),
+            job_id: None,
+            correlation_id: None,
+        });
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+fn run(
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    audit: &AuditLog,
+) -> Result<IntakeBundle, IntakeError> {
     let started = Instant::now();
     let intake_request_id = uuid::Uuid::now_v7().to_string();
     let mut lifecycle = IntakeLifecycle::new();
     let mut warnings: Vec<String> = Vec::new();
     let errors: Vec<String> = Vec::new();
 
-    request
-        .authorization
-        .validate()
-        .map_err(IntakeError::Unauthorized)?;
     if request.collection_method.trim().is_empty() {
         return Err(IntakeError::MissingField("collection_method"));
     }
-    // Server-side authorization (deny-by-default). UI/route hiding is never authoritative.
-    let auth = AuthorizationServices::new();
-    auth.install_baseline_lab_policies("intake")
-        .map_err(|err| IntakeError::Unauthorized(err.to_string()))?;
-    authorize_evidence_ingest(
-        &auth,
-        &request.authorization.actor_id,
-        "human",
-        &request.authorization.case_id,
-        Some(request.authorization.case_id.as_str()),
-        "intake.artifact",
-        EnforcementPoint::Intake,
-    )
-    .map_err(|err| IntakeError::Unauthorized(err.to_string()))?;
-
     lifecycle.transition(IntakeState::Preflight)?;
     audit_transition(
         audit,
@@ -447,13 +494,15 @@ pub fn intake(
 /// Always returns an [`IntakeBundle`] describing the attempt (accepted, quarantined, or rejected).
 ///
 /// # Errors
-/// Returns only when the failure cannot be recorded safely (e.g. missing auth fields).
+/// Returns when the actor is not authorized, in which case the source is not
+/// read, or when the failure cannot be recorded safely.
 pub fn intake_with_recovery(
     request: &IntakeRequest,
     config: &IntakeConfig,
     audit: &AuditLog,
 ) -> Result<IntakeBundle, IntakeError> {
-    match intake(request, config, audit) {
+    authorize(request, config, audit)?;
+    match run(request, config, audit) {
         Ok(bundle) => Ok(bundle),
         Err(err) => finalize_failure(request, config, audit, err),
     }
@@ -537,6 +586,7 @@ fn finalize_failure(
                     reason,
                     triggered.as_deref(),
                     &request.authorization.actor_id,
+                    &request.authorization.case_id,
                     None,
                     bytes_opt.as_deref(),
                 )?;

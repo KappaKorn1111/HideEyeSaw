@@ -3,9 +3,10 @@
 use crate::error::IntakeError;
 use crate::limits::IntakeLimits;
 use crate::pipeline::{intake_with_recovery, IntakeConfig};
-use crate::quarantine::QuarantineStore;
+use crate::quarantine::{list_quarantine, reject_quarantine, release_quarantine};
 use crate::types::IntakeRequest;
 use hideeyesaw_domain::AuditLog;
+use hideeyesaw_policy::Caller;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -44,28 +45,33 @@ pub enum IntakeCommand {
     },
     /// List pending quarantine ids.
     ListQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace containing quarantine/ and authorization.db.
+        workspace: PathBuf,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
     },
     /// Release from quarantine (authorized).
     ReleaseQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace containing quarantine/ and authorization.db.
+        workspace: PathBuf,
         /// Quarantine id.
         quarantine_id: String,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Justification.
         justification: String,
     },
     /// Reject quarantined content.
     RejectQuarantine {
-        /// Quarantine root.
-        quarantine_root: PathBuf,
+        /// Workspace containing quarantine/ and authorization.db.
+        workspace: PathBuf,
         /// Quarantine id.
         quarantine_id: String,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Justification.
         justification: String,
     },
@@ -90,6 +96,10 @@ pub fn run_command(command: IntakeCommand) -> CommandResult {
             result: None,
             error: Some(json!({
                 "message": err.to_string(),
+                "approval_id": match &err {
+                    IntakeError::ApprovalRequired(id) => Some(id),
+                    _ => None,
+                },
                 "quarantine_reason": err.quarantine_reason().map(|r| r.as_str()),
             })),
         },
@@ -110,29 +120,28 @@ fn dispatch(command: IntakeCommand) -> Result<Value, IntakeError> {
     match command {
         IntakeCommand::ShowLimits => serde_json::to_value(IntakeLimits::production())
             .map_err(|err| IntakeError::Persistence(err.to_string())),
-        IntakeCommand::ListQuarantine { quarantine_root } => {
-            let store = QuarantineStore::open(quarantine_root)?;
-            let ids = store.list_pending()?;
-            Ok(json!({ "pending": ids }))
+        IntakeCommand::ListQuarantine { workspace, caller } => {
+            let config = IntakeConfig::under_workspace(workspace)?;
+            Ok(json!({ "pending": list_quarantine(&config, caller)? }))
         }
         IntakeCommand::ReleaseQuarantine {
-            quarantine_root,
+            workspace,
             quarantine_id,
-            actor_id,
+            caller,
             justification,
         } => {
-            let store = QuarantineStore::open(quarantine_root)?;
-            let rec = store.release(&quarantine_id, &actor_id, &justification)?;
+            let config = IntakeConfig::under_workspace(workspace)?;
+            let rec = release_quarantine(&config, caller, &quarantine_id, &justification)?;
             serde_json::to_value(rec).map_err(|err| IntakeError::Persistence(err.to_string()))
         }
         IntakeCommand::RejectQuarantine {
-            quarantine_root,
+            workspace,
             quarantine_id,
-            actor_id,
+            caller,
             justification,
         } => {
-            let store = QuarantineStore::open(quarantine_root)?;
-            let rec = store.reject(&quarantine_id, &actor_id, &justification)?;
+            let config = IntakeConfig::under_workspace(workspace)?;
+            let rec = reject_quarantine(&config, caller, &quarantine_id, &justification)?;
             serde_json::to_value(rec).map_err(|err| IntakeError::Persistence(err.to_string()))
         }
         IntakeCommand::IntakeArtifact {

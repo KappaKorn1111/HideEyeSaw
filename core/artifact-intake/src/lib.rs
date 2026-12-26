@@ -54,5 +54,8 @@ pub use manifest::{
 };
 pub use path_safety::normalize_relative;
 pub use pipeline::{intake, intake_with_recovery, IntakeBundle, IntakeConfig};
-pub use quarantine::{QuarantineRecord, QuarantineStore, ReviewStatus};
+pub use quarantine::{
+    list_quarantine, reject_quarantine, release_quarantine, QuarantineRecord, QuarantineStore,
+    ReviewStatus,
+};
 pub use types::*;

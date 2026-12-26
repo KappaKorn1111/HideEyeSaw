@@ -5,23 +5,32 @@
 
 use hideeyesaw_artifact_intake::formats::csv::{is_formula_like, neutralize_for_export};
 use hideeyesaw_artifact_intake::{
-    assert_intake_transition, compression_ratio_exceeded, intake_with_recovery, normalize_relative,
-    sha256_hex, AuthorizationScope, IntakeConfig, IntakeLimits, IntakeRequest, IntakeState,
-    QuarantineReason, QuarantineStatus, QuarantineStore, SourceType,
+    assert_intake_transition, compression_ratio_exceeded, intake, intake_with_recovery,
+    list_quarantine, normalize_relative, reject_quarantine, release_quarantine, run_command,
+    AuthorizationScope, IntakeConfig, IntakeError, IntakeLimits, IntakeRequest, IntakeState,
+    QuarantineReason, QuarantineStatus, ReviewStatus, SourceType,
 };
 use hideeyesaw_domain::AuditLog;
+use hideeyesaw_policy::{AuthError, AuthorizationServices, Caller, EnforcementPoint, SubjectType};
+use hideeyesaw_vault::{
+    authorization_database, EncryptionConfig, KeyMaterial, MemoryKeyProvider, Vault,
+};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tempfile::tempdir;
 use zip::write::FileOptions;
 use zip::CompressionMethod;
 use zip::ZipWriter;
 
+const AT: EnforcementPoint = EnforcementPoint::Intake;
+
 fn auth(root: Option<&str>) -> AuthorizationScope {
     AuthorizationScope {
         case_id: "CASE-TEST".into(),
         actor_id: "analyst-test".into(),
+        approval_id: None,
         authorized_root: root.map(str::to_string),
         allow_encrypted_archives: false,
     }
@@ -46,7 +55,40 @@ fn workspace_config(dir: &std::path::Path, tight: bool) -> IntakeConfig {
     if tight {
         cfg.limits = IntakeLimits::test_tight();
     }
+    let administrators = ["admin-a".to_string(), "admin-b".to_string()];
+    cfg.authorization.bootstrap(&administrators).unwrap();
+    enroll(&cfg, "analyst-test", "analyst", "CASE-TEST");
     cfg
+}
+
+fn enroll(cfg: &IntakeConfig, id: &str, role: &str, case: &str) {
+    let auth = &cfg.authorization;
+    let (roles, cases) = ([role.to_string()], [case.to_string()]);
+    auth.register_subject(&"admin-a".into(), id, SubjectType::HumanUser, AT)
+        .unwrap();
+    let Err(AuthError::ApprovalRequired(approval)) =
+        auth.grant(&"admin-a".into(), id, &roles, &cases, AT)
+    else {
+        panic!("granting access must need approval");
+    };
+    auth.approve(&"admin-b".into(), &approval, "enrolment", AT)
+        .unwrap();
+    let caller = Caller::with_approval("admin-a", approval);
+    auth.grant(&caller, id, &roles, &cases, AT).unwrap();
+}
+
+/// Workspace with one quarantined input and staff on both cases.
+fn quarantined(dir: &std::path::Path) -> (IntakeConfig, String) {
+    let cfg = workspace_config(dir, false);
+    enroll(&cfg, "custodian", "custodian", "CASE-TEST");
+    enroll(&cfg, "reviewer", "reviewer", "CASE-TEST");
+    enroll(&cfg, "other-custodian", "custodian", "CASE-OTHER");
+    let req = bytes_request("bad.json", r#"{"a":1"#, Some("application/json"));
+    let bundle = intake_with_recovery(&req, &cfg, &AuditLog::new()).unwrap();
+    assert_eq!(bundle.result.lifecycle_state, IntakeState::Quarantined);
+    let pending = list_quarantine(&cfg, "custodian").unwrap();
+    assert_eq!(pending.len(), 1);
+    (cfg, pending[0].clone())
 }
 
 fn assert_not_trusted(result: &hideeyesaw_artifact_intake::IntakeResult) {
@@ -591,58 +633,164 @@ fn lifecycle_rejects_invalid_and_allows_fail() {
 }
 
 #[test]
-fn quarantine_store_idempotent_release_and_reject() {
+fn unauthorized_intake_leaves_no_trace_of_the_source() {
     let dir = tempdir().unwrap();
-    let store = QuarantineStore::open(dir.path().join("quarantine")).unwrap();
-    let digest = sha256_hex(b"payload");
-    let rec = store
-        .store_pending(
-            "018f1a2b-3c4d-7000-8000-000000000301",
-            "inline:payload",
-            Some(&digest),
-            Some(7),
-            "application/octet-stream",
-            QuarantineReason::UnsupportedType,
-            Some("test_rule"),
-            "analyst",
-            None,
-            Some(b"payload"),
-        )
-        .unwrap();
-    let released = store
-        .release(&rec.quarantine_id, "reviewer", "authorized lab review")
-        .unwrap();
-    assert_eq!(
-        released.review_status,
-        hideeyesaw_artifact_intake::ReviewStatus::AcceptedAfterReview
-    );
-    // Idempotent second release
-    let again = store
-        .release(&rec.quarantine_id, "reviewer", "authorized lab review")
-        .unwrap();
-    assert_eq!(again.quarantine_id, released.quarantine_id);
+    let cfg = workspace_config(dir.path(), false);
+    let audit = AuditLog::new();
+    let path = dir.path().join("secret.json");
+    fs::write(&path, r#"{"a":1"#).unwrap();
+    let mut req = bytes_request("secret.json", "", Some("application/json"));
+    req.source_type = SourceType::File;
+    req.source_reference = path.to_string_lossy().into();
+    req.inline_utf8 = None;
 
-    let rec2 = store
-        .store_pending(
-            "018f1a2b-3c4d-7000-8000-000000000302",
-            "inline:payload2",
-            Some(&sha256_hex(b"payload2")),
-            Some(8),
-            "application/octet-stream",
-            QuarantineReason::MalformedInput,
-            None,
-            "analyst",
-            None,
-            Some(b"payload2"),
-        )
+    for (actor, case) in [
+        ("stranger", "CASE-TEST"),
+        ("admin-a", "CASE-TEST"),
+        ("analyst-test", "CASE-OTHER"),
+    ] {
+        req.authorization = auth(Some(dir.path().to_str().unwrap()));
+        req.authorization.actor_id = actor.into();
+        req.authorization.case_id = case.into();
+        for result in [
+            intake(&req, &cfg, &audit),
+            intake_with_recovery(&req, &cfg, &audit),
+        ] {
+            assert!(
+                matches!(result, Err(IntakeError::Unauthorized(_))),
+                "{actor} in {case}: {result:?}"
+            );
+        }
+    }
+    let store = cfg.quarantine_root.join("manifests");
+    let written = fs::read_dir(store).map_or(0, Iterator::count);
+    assert_eq!(written, 0);
+    assert_eq!(audit.events().len(), 6);
+
+    // The same source is read, and quarantined, for an authorized actor.
+    req.authorization = auth(Some(dir.path().to_str().unwrap()));
+    let bundle = intake_with_recovery(&req, &cfg, &audit).unwrap();
+    assert_eq!(bundle.result.lifecycle_state, IntakeState::Quarantined);
+}
+
+#[test]
+fn quarantine_release_needs_a_custodian_and_a_second_person() {
+    let dir = tempdir().unwrap();
+    let (cfg, id) = quarantined(dir.path());
+    for caller in ["analyst-test", "reviewer", "other-custodian", "stranger"] {
+        let result = release_quarantine(&cfg, caller, &id, "lab review");
+        assert!(
+            matches!(result, Err(IntakeError::Unauthorized(_))),
+            "{caller}: {result:?}"
+        );
+        assert!(reject_quarantine(&cfg, caller, &id, "no").is_err());
+        assert!(list_quarantine(&cfg, caller).unwrap().is_empty());
+    }
+
+    let Err(IntakeError::ApprovalRequired(approval)) =
+        release_quarantine(&cfg, "custodian", &id, "lab review")
+    else {
+        panic!("release must need approval");
+    };
+    let custodian = Caller::with_approval("custodian", &approval);
+    assert!(release_quarantine(&cfg, &custodian, &id, "lab review").is_err());
+    cfg.authorization
+        .approve(&"reviewer".into(), &approval, "checked", AT)
         .unwrap();
-    let rejected = store
-        .reject(&rec2.quarantine_id, "reviewer", "not authorized")
+    // The approver agreed to one justification.
+    assert!(release_quarantine(&cfg, &custodian, &id, "another reason").is_err());
+    let released = release_quarantine(&cfg, &custodian, &id, "lab review").unwrap();
+    assert_eq!(released.review_status, ReviewStatus::AcceptedAfterReview);
+    assert_eq!(released.quarantine_id, id);
+    assert!(list_quarantine(&cfg, "custodian").unwrap().is_empty());
+}
+
+#[test]
+fn quarantine_reject_works_and_bad_ids_stay_inside_the_store() {
+    let dir = tempdir().unwrap();
+    let (cfg, id) = quarantined(dir.path());
+    let rejected = reject_quarantine(&cfg, "custodian", &id, "not authorized").unwrap();
+    assert_eq!(rejected.review_status, ReviewStatus::Rejected);
+    for bad in ["../../authorization", "missing", ""] {
+        assert!(matches!(
+            reject_quarantine(&cfg, "custodian", bad, "x"),
+            Err(IntakeError::UnsafePath(_))
+        ));
+    }
+}
+
+#[test]
+fn a_quarantine_record_without_a_case_is_out_of_reach() {
+    let dir = tempdir().unwrap();
+    let (cfg, id) = quarantined(dir.path());
+    let path = cfg
+        .quarantine_root
+        .join("manifests")
+        .join(format!("{id}.json"));
+    let mut record: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    record["metadata"] = serde_json::json!({});
+    fs::write(&path, record.to_string()).unwrap();
+    assert!(list_quarantine(&cfg, "custodian").unwrap().is_empty());
+    assert!(reject_quarantine(&cfg, "custodian", &id, "x").is_err());
+}
+
+#[test]
+fn commands_report_the_approval_to_obtain() {
+    let dir = tempdir().unwrap();
+    let (cfg, id) = quarantined(dir.path());
+    let run = |command: serde_json::Value| run_command(serde_json::from_value(command).unwrap());
+    let mut release = serde_json::json!({
+        "command": "release_quarantine", "workspace": dir.path(), "actor_id": "custodian",
+        "quarantine_id": id, "justification": "lab review",
+    });
+    let refused = run(release.clone());
+    assert!(!refused.ok);
+    let approval = refused.error.unwrap()["approval_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    cfg.authorization
+        .approve(&"reviewer".into(), &approval, "checked", AT)
         .unwrap();
-    assert_eq!(
-        rejected.review_status,
-        hideeyesaw_artifact_intake::ReviewStatus::Rejected
-    );
+    release["approval_id"] = serde_json::json!(approval);
+    assert!(run(release).ok);
+}
+
+#[test]
+fn accepted_content_reaches_only_a_vault_that_knows_the_actor() {
+    let dir = tempdir().unwrap();
+    let mut cfg = workspace_config(dir.path(), false);
+    let root = dir.path().join("vault");
+    cfg.vault_root = Some(root.clone());
+    let req = bytes_request("ok.json", r#"{"a":1}"#, Some("application/json"));
+    let stored = |cfg: &IntakeConfig| {
+        let bundle = intake_with_recovery(&req, cfg, &AuditLog::new()).unwrap();
+        let warnings = bundle.result.warnings;
+        !warnings.iter().any(|w| w.contains("vault store deferred"))
+    };
+    assert!(!stored(&cfg));
+    assert!(!root.exists(), "intake must not create a vault");
+
+    let vault = Vault::initialize_vault(
+        &root,
+        EncryptionConfig::synthetic_fixture_plaintext(),
+        Arc::new(MemoryKeyProvider::new("k", KeyMaterial::random(), 1)),
+        AuditLog::new(),
+        1024 * 1024,
+    )
+    .unwrap();
+    drop(vault);
+    assert!(!stored(&cfg));
+
+    let mut vault_side = IntakeConfig::under_workspace(dir.path().join("scratch")).unwrap();
+    vault_side.authorization = AuthorizationServices::open(authorization_database(&root)).unwrap();
+    vault_side
+        .authorization
+        .bootstrap(&["admin-a".into(), "admin-b".into()])
+        .unwrap();
+    enroll(&vault_side, "analyst-test", "analyst", "CASE-TEST");
+    assert!(stored(&cfg));
 }
 
 #[test]

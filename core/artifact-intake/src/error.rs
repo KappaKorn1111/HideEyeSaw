@@ -1,5 +1,6 @@
 //! Intake error types with structured quarantine classifications.
 
+use hideeyesaw_policy::AuthError;
 use thiserror::Error;
 
 /// Structured quarantine / rejection reasons required by the intake Fortress contract.
@@ -195,6 +196,9 @@ pub enum IntakeError {
     /// Authorization failure.
     #[error("unauthorized intake source: {0}")]
     Unauthorized(String),
+    /// A human must approve first; carries the approval id.
+    #[error("human approval required: {0}")]
+    ApprovalRequired(String),
     /// I/O or persistence failure.
     #[error("intake persistence error: {0}")]
     Persistence(String),
@@ -252,6 +256,18 @@ impl IntakeError {
         match self {
             Self::Quarantined { reason, .. } | Self::Rejected { reason, .. } => Some(*reason),
             _ => None,
+        }
+    }
+}
+
+impl From<AuthError> for IntakeError {
+    fn from(err: AuthError) -> Self {
+        match err {
+            AuthError::ApprovalRequired(id) => Self::ApprovalRequired(id),
+            AuthError::Store(message)
+            | AuthError::DecisionLog(message)
+            | AuthError::Serialization(message) => Self::Persistence(message),
+            other => Self::Unauthorized(other.to_string()),
         }
     }
 }
