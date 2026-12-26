@@ -319,6 +319,25 @@ pub fn zip_of(members: &[Member]) -> Vec<u8> {
     out
 }
 
+/// Add ZIP64 end records, which take precedence over the classic one, to an archive.
+pub fn with_zip64_end(archive: &[u8], count: u64) -> Vec<u8> {
+    let (body, classic) = archive.split_at(archive.len() - 22);
+    let field = |at: usize| u32::from_le_bytes(classic[at..at + 4].try_into().unwrap());
+    let mut out = body.to_vec();
+    out.extend(b"PK\x06\x06");
+    out.extend(44_u64.to_le_bytes());
+    out.extend([45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    out.extend(count.to_le_bytes());
+    out.extend(count.to_le_bytes());
+    out.extend(u64::from(field(12)).to_le_bytes());
+    out.extend(u64::from(field(16)).to_le_bytes());
+    out.extend(b"PK\x06\x07\0\0\0\0");
+    out.extend((body.len() as u64).to_le_bytes());
+    out.extend(1_u32.to_le_bytes());
+    out.extend(classic);
+    out
+}
+
 /// A deflated archive holding one run of zeros.
 pub fn deflated_zeros(size: usize) -> Vec<u8> {
     use std::io::Write;
@@ -353,13 +372,22 @@ const CHUNK: usize = 4_096;
 
 /// Build a one-chunk EVTX file with valid checksums.
 pub fn evtx_of(events: &[Event]) -> Vec<u8> {
+    evtx_with(events, binary_xml)
+}
+
+/// One record with arbitrary binary XML and valid checksums.
+pub fn raw_evtx(xml: &[u8]) -> Vec<u8> {
+    evtx_with(&[Event::new(1)], |chunk, _| chunk.extend(xml))
+}
+
+fn evtx_with(events: &[Event], write_xml: impl Fn(&mut Vec<u8>, &Event)) -> Vec<u8> {
     let mut chunk = vec![0_u8; 512];
     for event in events {
         let start = chunk.len();
         chunk.extend([0x2a, 0x2a, 0, 0, 0, 0, 0, 0]);
         chunk.extend(event.id.to_le_bytes());
         chunk.extend(event.time.to_le_bytes());
-        binary_xml(&mut chunk, event);
+        write_xml(&mut chunk, event);
         let size = len32(&chunk[start..]) + 4;
         chunk.extend(size.to_le_bytes());
         chunk[start + 4..start + 8].copy_from_slice(&size.to_le_bytes());

@@ -17,6 +17,10 @@ use zip::result::ZipError;
 
 const EOCD_MAGIC: &[u8] = b"PK\x05\x06";
 const EOCD_LEN: usize = 22;
+const ZIP64_LOCATOR_MAGIC: &[u8] = b"PK\x06\x07";
+const ZIP64_LOCATOR_LEN: usize = 20;
+const ZIP64_EOCD_MAGIC: &[u8] = b"PK\x06\x06";
+const ZIP64_EOCD_LEN: usize = 56;
 /// Longest member name the manifest schema can hold.
 const MAX_NAME_LEN: usize = 4_096;
 
@@ -161,15 +165,43 @@ pub fn parse_zip(
     })
 }
 
-/// Entry count from the end-of-central-directory record; ZIP64 archives report 65535.
+/// Entry count the `zip` crate will load, found exactly where that crate looks for it.
+///
+/// Its ZIP64 record overrides the classic one, and is located from the end of the file by the
+/// stated comment length. Reading any other field would let a file hide its real count.
 fn declared_entry_count(bytes: &[u8]) -> Result<usize, IntakeError> {
     let search_from = bytes.len().saturating_sub(EOCD_LEN + usize::from(u16::MAX));
     let tail = &bytes[search_from..];
-    tail.windows(EOCD_LEN)
-        .rev()
-        .find(|window| window.starts_with(EOCD_MAGIC))
-        .map(|eocd| usize::from(u16::from_le_bytes([eocd[10], eocd[11]])))
-        .ok_or_else(|| malformed("ZIP end-of-central-directory record is missing"))
+    let eocd_at = tail
+        .windows(EOCD_LEN)
+        .rposition(|window| window.starts_with(EOCD_MAGIC))
+        .map(|at| search_from + at)
+        .ok_or_else(|| malformed("ZIP end-of-central-directory record is missing"))?;
+    let u16_at = |at: usize| usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
+    let locator = bytes
+        .len()
+        .checked_sub(ZIP64_LOCATOR_LEN + EOCD_LEN + u16_at(eocd_at + 20))
+        .map(|at| &bytes[at..at + ZIP64_LOCATOR_LEN])
+        .filter(|locator| locator.starts_with(ZIP64_LOCATOR_MAGIC));
+    let Some(locator) = locator else {
+        return Ok(u16_at(eocd_at + 8));
+    };
+    // Data placed before the archive shifts the record past the offset given for it.
+    usize::try_from(u64_at(locator, 8))
+        .ok()
+        .and_then(|from| bytes.get(from..eocd_at))
+        .and_then(|rest| {
+            rest.windows(ZIP64_EOCD_LEN)
+                .find(|window| window.starts_with(ZIP64_EOCD_MAGIC))
+        })
+        .map(|record| usize::try_from(u64_at(record, 32)).unwrap_or(usize::MAX))
+        .ok_or_else(|| malformed("ZIP64 end-of-central-directory record is missing"))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> u64 {
+    let mut raw = [0; 8];
+    raw.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(raw)
 }
 
 fn check_entry_count(count: usize, max: u32) -> Result<(), IntakeError> {
@@ -326,4 +358,69 @@ fn malformed(detail: impl Into<String>) -> IntakeError {
 
 fn limit(reason: QuarantineReason, rule: &str) -> IntakeError {
     IntakeError::quarantine_rule(reason, format!("ZIP exceeds {rule}"), rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REAL: u64 = 1_000_000;
+
+    fn zip64_end(offset: u64) -> Vec<u8> {
+        let mut out = ZIP64_EOCD_MAGIC.to_vec();
+        out.resize(32, 0);
+        out.extend(REAL.to_le_bytes());
+        out.resize(ZIP64_EOCD_LEN, 0);
+        out.extend(ZIP64_LOCATOR_MAGIC);
+        out.extend([0; 4]);
+        out.extend(offset.to_le_bytes());
+        out.extend([1, 0, 0, 0]);
+        out
+    }
+
+    fn classic_end(on_this_disk: u16, total: u16) -> Vec<u8> {
+        let mut out = EOCD_MAGIC.to_vec();
+        out.extend([0; 4]);
+        out.extend(on_this_disk.to_le_bytes());
+        out.extend(total.to_le_bytes());
+        out.resize(EOCD_LEN, 0);
+        out
+    }
+
+    #[test]
+    fn classic_count_is_the_one_the_reader_uses() {
+        assert_eq!(declared_entry_count(&classic_end(7, 1)).unwrap(), 7);
+    }
+
+    #[test]
+    fn zip64_count_overrides_the_classic_count() {
+        let real = usize::try_from(REAL).unwrap();
+        let end = [zip64_end(0), classic_end(1, 1)].concat();
+        assert_eq!(declared_entry_count(&end).unwrap(), real);
+
+        let shifted = [vec![0; 100], end].concat();
+        assert_eq!(declared_entry_count(&shifted).unwrap(), real);
+    }
+
+    #[test]
+    fn zip64_locator_in_trailing_bytes_is_not_missed() {
+        // The reader finds the locator 42 bytes before the end of the file, not before the
+        // classic record.
+        let mut end = zip64_end(0);
+        let locator = end.split_off(ZIP64_EOCD_LEN);
+        let file = [end, vec![0; 4], classic_end(1, 1), locator, vec![0; 22]].concat();
+        assert_eq!(
+            declared_entry_count(&file).unwrap(),
+            usize::try_from(REAL).unwrap()
+        );
+    }
+
+    #[test]
+    fn zip64_locator_without_its_record_is_malformed() {
+        let end = [zip64_end(u64::MAX), classic_end(1, 1)].concat();
+        assert_eq!(
+            declared_entry_count(&end).unwrap_err().quarantine_reason(),
+            Some(QuarantineReason::MalformedZip)
+        );
+    }
 }

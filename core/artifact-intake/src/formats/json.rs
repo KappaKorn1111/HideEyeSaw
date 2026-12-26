@@ -10,6 +10,17 @@ use std::fmt;
 
 const MAX_DUPLICATES_LISTED: usize = 100;
 
+// Heap use of parsed values on a 64-bit target. Small containers cost far more than their
+// text, so charging text alone would let tiny values pass the memory limit many times over.
+const VALUE_BYTES: usize = std::mem::size_of::<Value>();
+/// Allocator bookkeeping and rounding per allocation.
+const ALLOCATION_BYTES: usize = 16;
+/// Entries in one `BTreeMap` node, which is allocated whole for the first entry.
+const MAP_NODE_ENTRIES: u32 = 11;
+const MAP_ENTRY_BYTES: usize = std::mem::size_of::<String>() + VALUE_BYTES;
+/// A `Vec` starts with room for four values and doubles from there.
+const FIRST_ITEMS: usize = 4;
+
 /// Parse JSON bytes under resource limits.
 ///
 /// Values are never interpreted as commands or followed as URLs.
@@ -158,7 +169,25 @@ impl State<'_> {
                 "max_json_string_length",
             )));
         }
-        self.charge(text.len())
+        self.charge(text.len() + ALLOCATION_BYTES)
+    }
+
+    /// Charge for the `count`th entry of an object. Later nodes are at least half full.
+    fn charge_entry<E: Error>(&self, count: u32) -> Result<(), E> {
+        match count {
+            1 => self.charge(MAP_NODE_ENTRIES as usize * MAP_ENTRY_BYTES + ALLOCATION_BYTES),
+            2..=MAP_NODE_ENTRIES => Ok(()),
+            _ => self.charge(2 * MAP_ENTRY_BYTES),
+        }
+    }
+
+    /// Charge for the `count`th item of an array.
+    fn charge_item<E: Error>(&self, count: usize) -> Result<(), E> {
+        match count {
+            1 => self.charge(FIRST_ITEMS * VALUE_BYTES + ALLOCATION_BYTES),
+            2..=FIRST_ITEMS => Ok(()),
+            _ => self.charge(2 * VALUE_BYTES),
+        }
     }
 
     fn check_count<E: Error>(&self, count: u32, max: u32, rule: &str) -> Result<(), E> {
@@ -205,7 +234,8 @@ impl<'de> DeserializeSeed<'de> for Node<'_, '_> {
     type Value = Value;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        self.state.charge(std::mem::size_of::<Value>())?;
+        // The container holding this value was charged for its space.
+        self.state.charge(0)?;
         deserializer.deserialize_any(self)
     }
 }
@@ -257,6 +287,7 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
                 return Ok(Value::Array(items));
             };
             items.push(item);
+            self.state.charge_item(items.len())?;
             self.state.check_count(
                 items.len() as u32,
                 limits.max_json_array_length,
@@ -279,6 +310,7 @@ impl<'de> Visitor<'de> for Node<'_, '_> {
                 limits.max_json_object_key_count,
                 "max_json_object_key_count",
             )?;
+            self.state.charge_entry(keys)?;
             {
                 let mut path = self.state.path.borrow_mut();
                 path.push('/');
