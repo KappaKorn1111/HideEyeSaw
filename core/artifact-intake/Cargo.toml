@@ -1,6 +1,6 @@
 [package]
 name = "hideeyesaw-artifact-intake"
-description = "HideEyeSaw artifact intake: hashing, provenance, immutable validation"
+description = "HideEyeSaw secure multi-format artifact intake, quarantine, and normalized manifests"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,13 +8,28 @@ authors.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "hideeyesaw-intake"
+path = "src/bin/hideeyesaw_intake.rs"
+
 [dependencies]
+hideeyesaw-domain = { path = "../domain" }
+hideeyesaw-vault = { path = "../vault" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 chrono = { workspace = true }
+uuid = { workspace = true }
+tempfile = { workspace = true }
+csv = { workspace = true }
+quick-xml = { workspace = true }
+zip = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

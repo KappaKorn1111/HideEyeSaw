@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0.0",
+  "intake_request_id": "018f1a2b-3c4d-7000-8000-000000000201",
+  "source_reference": "fixtures/sample.json",
+  "source_type": "bytes",
+  "detected_media_type": "application/json",
+  "measured_size": 2,
+  "intake_timestamp": "2024-06-01T12:00:00Z",
+  "parser_used": "hideeyesaw-json",
+  "validation_status": "passed",
+  "quarantine_status": "none",
+  "lifecycle_state": "not_a_real_state",
+  "warnings": [],
+  "errors": [],
+  "provenance": {
+    "source": "synthetic-lab",
+    "method": "fixture-load"
+  }
+}
