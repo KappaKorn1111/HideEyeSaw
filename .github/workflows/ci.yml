@@ -32,7 +32,8 @@ jobs:
             core/policy core/orchestration core/reporting core/update-validation \
             console/src console/tests firmware/common virtual-hardware/scenarios \
             rules/custom schemas/artifact schemas/common schemas/evidence schemas/job \
-            scripts docs/architecture \
+            scripts docs/architecture docs/intake docs/vault \
+            schemas/intake-manifest schemas/intake-result \
             Cargo.toml package.json Makefile SECURITY.md ARCHITECTURE.md CONTRIBUTING.md README.md
           do
             echo "+ check $path"

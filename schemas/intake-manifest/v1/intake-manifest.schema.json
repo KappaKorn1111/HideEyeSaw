@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:intake-manifest:v1",
+  "title": "HideEyeSaw Intake Manifest",
+  "description": "Normalized artifact-intake manifest for accepted, quarantined, or rejected inputs. Never contains credentials or executable content.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "manifest_id",
+    "intake_request_id",
+    "source_reference",
+    "source_type",
+    "authorization_scope",
+    "declared_filename",
+    "normalized_relative_path",
+    "detected_media_type",
+    "artifact_type",
+    "manifest_kind",
+    "size_bytes",
+    "imported_at",
+    "parser_name",
+    "parser_version",
+    "validation_status",
+    "quarantine_status",
+    "integrity_status",
+    "warnings",
+    "errors",
+    "child_entries",
+    "provenance",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "manifest_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "intake_request_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "artifact_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "parent_artifact_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "source_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "source_type": {
+      "type": "string",
+      "enum": ["file", "archive", "directory", "bytes"]
+    },
+    "authorization_scope": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "declared_filename": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "normalized_relative_path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "declared_media_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "detected_media_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "artifact_type": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "manifest_kind": {
+      "type": "string",
+      "enum": [
+        "single_file",
+        "evtx_file",
+        "json_file",
+        "xml_file",
+        "csv_file",
+        "zip_archive",
+        "directory_tree",
+        "quarantined_input",
+        "rejected_input"
+      ]
+    },
+    "size_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "acquired_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "acquired_at_origin": {
+      "type": "string",
+      "enum": ["observed", "supplied", "inferred", "unknown"]
+    },
+    "imported_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "parser_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "parser_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "validation_status": {
+      "type": "string",
+      "enum": ["passed", "passed_with_warnings", "failed", "pending"]
+    },
+    "quarantine_status": {
+      "type": "string",
+      "enum": ["none", "pending", "accepted_after_review", "rejected"]
+    },
+    "integrity_status": {
+      "type": "string",
+      "enum": ["verified", "calculated", "failed", "missing"]
+    },
+    "quarantine_reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 2048
+      },
+      "maxItems": 10000
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 2048
+      },
+      "maxItems": 10000
+    },
+    "child_entries": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "member_path",
+          "normalized_member_path",
+          "declared_member_size",
+          "measured_member_size",
+          "entry_type",
+          "validation_status",
+          "quarantine_status",
+          "warnings"
+        ],
+        "properties": {
+          "parent_artifact_id": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+          },
+          "member_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "normalized_member_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "declared_member_size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "measured_member_size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "compressed_size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "compression_method": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "member_sha256": {
+            "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+          },
+          "entry_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "validation_status": {
+            "type": "string",
+            "enum": ["passed", "passed_with_warnings", "failed", "pending"]
+          },
+          "quarantine_status": {
+            "type": "string",
+            "enum": ["none", "pending", "accepted_after_review", "rejected"]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            },
+            "maxItems": 1000
+          }
+        }
+      }
+    },
+    "provenance": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "chain_of_custody_reference": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "format_metadata": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/metadata"
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    }
+  }
+}

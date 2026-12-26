@@ -21,6 +21,7 @@ HideEyeSaw handles potentially malicious samples, forensic evidence, firmware im
 ## Evidence-Protection Rules
 
 - Hash on intake; seal evidence with integrity digests.
+- Run multi-format intake (`core/artifact-intake`) as data-only: never execute imported files, archive members, macros, formulas, or external XML entities/DTDs; quarantine unsupported or suspicious inputs outside trusted storage.
 - Store authorized content in the local HideEyeSaw evidence vault (`core/vault`) with content-addressed SHA-256 blobs, append-only chain of custody, and required encryption at rest in production.
 - Record access audit events for metadata view, content read, export, and verify.
 - Prefer local-first storage; no cloud upload by default.

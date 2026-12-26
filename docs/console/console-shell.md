@@ -33,7 +33,7 @@ Design tokens live in `console/src/styles/tokens.css`.
 | `/analysis` | Detections, scoring, operating loop |
 | `/engineering` | Firmware / build gates |
 | `/cases` | Investigation cases |
-| `/evidence` | Sealed evidence records |
+| `/evidence` | Sealed evidence records, vault posture, intake quarantine status |
 | `/lab` | Virtual-hardware / lab controls |
 | `/updates` | Signed update validation (confirmation required) |
 
@@ -57,4 +57,4 @@ API payloads are validated with Prompt 03 domain validators (`validateEntityAtBo
 
 ## Security
 
-The console does not collect credentials, auto-send evidence externally, execute imports, or expose private keys. High-impact update actions require an explicit confirmation dialog. Offline mode disables remote actions without silently queueing sensitive work.
+The console does not collect credentials, auto-send evidence externally, execute imports, or expose private keys. High-impact update actions require an explicit confirmation dialog. Offline mode disables remote actions without silently queueing sensitive work. The Evidence page surfaces intake quarantine posture (pending / accepted-after-review / rejected) and any limit that triggered quarantine when present.
