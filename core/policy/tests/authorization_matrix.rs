@@ -7,11 +7,11 @@ use hideeyesaw_domain::{
     EntityId, Labels, Metadata, Policy, PolicyEffect, PolicyKind, PolicyLifecycle, SchemaVersion,
 };
 use hideeyesaw_policy::{
-    activate_policy, authorize_or_deny, parse_action, Action, ApprovalState, ApprovalStore,
-    AuthenticationContext, AuthorizationDecision, AuthorizationEvaluator, AuthorizationRequest,
-    DecisionEffect, DecisionLog, EnforcementPoint, EnvironmentContext, IdentityStatus,
-    InMemoryPolicyStore, PolicyStore, ReasonCode, ResourceAttributes, ResourceType, Subject,
-    SubjectType,
+    activate_policy, authorize_or_deny, parse_action, review_policy, Action, ApprovalState,
+    ApprovalStore, AuthenticationContext, AuthorizationDecision, AuthorizationEvaluator,
+    AuthorizationRequest, DecisionEffect, DecisionLog, EnforcementPoint, EnvironmentContext,
+    IdentityStatus, InMemoryPolicyStore, PolicyStore, ReasonCode, ResourceAttributes, ResourceType,
+    Subject, SubjectType,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -161,6 +161,7 @@ impl Harness {
     fn put_active(&self, mut p: Policy) {
         p.lifecycle_state = PolicyLifecycle::Draft;
         self.policies.put(p.clone()).unwrap();
+        review_policy(&self.policies, &p.id.to_string(), "test-reviewer").unwrap();
         activate_policy(
             &self.policies,
             &p.id.to_string(),
@@ -247,14 +248,7 @@ fn expired_revoked_suspended_policies_ignored() {
         PolicyLifecycle::Draft,
     );
     expired.expires_at = Some(Utc::now() - Duration::hours(1));
-    h.policies.put(expired.clone()).unwrap();
-    activate_policy(
-        &h.policies,
-        &expired.id.to_string(),
-        "admin",
-        SubjectType::HumanUser,
-    )
-    .unwrap();
+    h.put_active(expired);
 
     let revoked = policy(
         "role:analyst",
@@ -264,14 +258,7 @@ fn expired_revoked_suspended_policies_ignored() {
         60,
         PolicyLifecycle::Draft,
     );
-    h.policies.put(revoked.clone()).unwrap();
-    activate_policy(
-        &h.policies,
-        &revoked.id.to_string(),
-        "admin",
-        SubjectType::HumanUser,
-    )
-    .unwrap();
+    h.put_active(revoked.clone());
     let mut active = h.policies.get(&revoked.id.to_string()).unwrap();
     active
         .transition_to(PolicyLifecycle::Revoked, "admin", None)
@@ -286,14 +273,7 @@ fn expired_revoked_suspended_policies_ignored() {
         70,
         PolicyLifecycle::Draft,
     );
-    h.policies.put(suspended.clone()).unwrap();
-    activate_policy(
-        &h.policies,
-        &suspended.id.to_string(),
-        "admin",
-        SubjectType::HumanUser,
-    )
-    .unwrap();
+    h.put_active(suspended.clone());
     let mut s = h.policies.get(&suspended.id.to_string()).unwrap();
     s.transition_to(PolicyLifecycle::Suspended, "admin", None)
         .unwrap();
@@ -533,10 +513,9 @@ fn approval_flow_self_ai_expire_reuse_mismatch_replay() {
         .unwrap();
     let mut expired_req = del.clone();
     expired_req.environment.approval_context = Some(aid3);
-    let future = Utc::now() + Duration::hours(2);
-    expired_req.environment.current_time = future;
-    expired_req.requested_at = future;
-    expired_req.environment.max_request_age_seconds = 300;
+    // The evaluator uses its own clock, whatever time the request claims.
+    thread::sleep(std::time::Duration::from_millis(1100));
+    expired_req.environment.current_time = del.requested_at;
     let d = h.eval(&expired_req, EnforcementPoint::Api);
     assert_eq!(d.reason_code, ReasonCode::ApprovalExpired);
 }
@@ -839,30 +818,34 @@ fn decision_log_tamper_and_concurrent_changes() {
                 PolicyLifecycle::Draft,
             );
             policies.put(p.clone()).unwrap();
-            let _ = activate_policy(
+            review_policy(policies.as_ref(), &p.id.to_string(), "reviewer").unwrap();
+            activate_policy(
                 policies.as_ref(),
                 &p.id.to_string(),
                 "admin",
                 SubjectType::HumanUser,
-            );
+            )
+            .unwrap();
             let evaluator = AuthorizationEvaluator::new(
                 policies.as_ref(),
                 approvals.as_ref(),
                 log.as_ref(),
                 EnforcementPoint::Api,
             );
-            let _ = evaluator.evaluate(&request(
+            let decision = evaluator.evaluate(&request(
                 human("u1"),
                 Action::EvidenceRead,
                 evidence_resource("e1"),
                 "concurrent",
             ));
+            assert_eq!(decision.effect, DecisionEffect::Allow);
         }));
     }
     for handle in handles {
         handle.join().unwrap();
     }
     assert!(log.validate_decision_log().unwrap());
+    assert_eq!(log.len().unwrap(), 8);
 
     // Concurrent approval requests
     let h2 = Harness::new();

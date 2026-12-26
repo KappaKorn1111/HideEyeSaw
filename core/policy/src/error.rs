@@ -92,6 +92,10 @@ impl AuthError {
         json!({
             "code": self.code(),
             "message": self.to_string(),
+            "approval_id": match self {
+                Self::ApprovalRequired(id) => Some(id),
+                _ => None,
+            },
         })
     }
 }

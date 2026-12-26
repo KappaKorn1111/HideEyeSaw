@@ -288,10 +288,12 @@ pub fn is_reviewed(policy: &Policy) -> bool {
     policy.metadata.as_map().contains_key("reviewed_by")
 }
 
-/// Activate a draft policy. Callers must authorize the actor first.
+/// Activate a reviewed draft or a suspended policy. Callers must authorize the
+/// actor first.
 ///
 /// # Errors
-/// Returns when invalid, requested by an AI agent, or in the wrong lifecycle.
+/// Returns when invalid, not reviewed, requested by an AI agent, or in the
+/// wrong lifecycle.
 pub fn activate_policy(
     store: &dyn PolicyStore,
     policy_id: &str,
@@ -380,6 +382,11 @@ fn transition(
     store.update(policy_id, &mut |policy| {
         if target == PolicyLifecycle::Active {
             require_valid(policy)?;
+            if policy.lifecycle_state == PolicyLifecycle::Draft && !is_reviewed(policy) {
+                return Err(AuthError::Administration(
+                    "policy must be reviewed before activation".into(),
+                ));
+            }
         }
         policy
             .transition_to(target, actor_id, Some(reason.into()))
@@ -429,7 +436,7 @@ pub fn compare_policy_versions(left: &Policy, right: &Policy) -> PolicyVersionDi
 /// Restore the content of an earlier stored version, as a new version.
 ///
 /// # Errors
-/// Returns when that version was never stored or no longer validates.
+/// Returns when that version was never in force or no longer validates.
 pub fn rollback_policy_version(
     store: &dyn PolicyStore,
     policy_id: &str,
@@ -439,6 +446,15 @@ pub fn rollback_policy_version(
 ) -> Result<Policy, AuthError> {
     reject_ai(actor_type)?;
     let prior = stored_version(store, policy_id, version)?;
+    // Draft content may never have been reviewed.
+    let was_in_force = store.history(policy_id)?.iter().any(|policy| {
+        policy.version == version && policy.lifecycle_state == PolicyLifecycle::Active
+    });
+    if !was_in_force {
+        return Err(AuthError::Administration(format!(
+            "version {version} was never active"
+        )));
+    }
     store.update(policy_id, &mut |policy| {
         copy_content(policy, &prior);
         bump_version(policy)?;

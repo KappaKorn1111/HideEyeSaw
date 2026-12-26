@@ -773,11 +773,6 @@ impl AuthorizationServices {
         point: EnforcementPoint,
     ) -> Result<Policy, AuthError> {
         let actor = self.authorize_policy(caller, Action::PolicyActivate, policy_id, &[], point)?;
-        if !admin::is_reviewed(&self.policies.get(policy_id)?) {
-            return Err(AuthError::Administration(
-                "policy must be reviewed before activation".into(),
-            ));
-        }
         admin::activate_policy(
             self.policies.as_ref(),
             policy_id,
