@@ -257,6 +257,10 @@ pub enum ChainEventType {
     DeletionRejected,
     /// Retention action applied.
     RetentionAction,
+    /// Input or quarantined content rejected.
+    Rejected,
+    /// Lifecycle state changed (states recorded in metadata).
+    LifecycleTransition,
 }
 
 impl ChainEventType {
@@ -285,6 +289,8 @@ impl ChainEventType {
             Self::MutationRejected => "mutation_rejected",
             Self::DeletionRejected => "deletion_rejected",
             Self::RetentionAction => "retention_action",
+            Self::Rejected => "rejected",
+            Self::LifecycleTransition => "lifecycle_transition",
         }
     }
 }

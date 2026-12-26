@@ -1,5 +1,6 @@
 //! Safe format parsers — content is treated only as data; never executed.
 
+mod binxml;
 pub mod csv;
 pub mod directory;
 pub mod evtx;
@@ -10,11 +11,10 @@ pub mod zip;
 use crate::error::{IntakeError, QuarantineReason};
 use crate::limits::IntakeLimits;
 use crate::manifest::IntakeManifest;
-use serde_json::Map;
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use std::cell::Cell;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Result of a successful format parse (warnings preserved).
 #[derive(Debug)]
@@ -55,41 +55,28 @@ impl<'a> ParseContext<'a> {
         }
     }
 
-    /// Test helper constructor.
-    #[must_use]
-    pub fn for_tests(limits: &'a IntakeLimits, temp_root: &'a Path, started: Instant) -> Self {
-        Self::new(limits, temp_root, started)
-    }
-
     /// Fail when processing time exceeds the configured limit.
     ///
     /// # Errors
     /// Returns [`IntakeError::Timeout`] when the deadline has passed.
     pub fn check_timeout(&self) -> Result<(), IntakeError> {
-        if self.started.elapsed().as_secs() > self.limits.max_processing_time_seconds {
-            return Err(IntakeError::Timeout {
-                seconds: self.limits.max_processing_time_seconds,
-            });
+        let seconds = self.limits.max_processing_time_seconds;
+        if self.started.elapsed() > Duration::from_secs(seconds) {
+            return Err(IntakeError::Timeout { seconds });
         }
         Ok(())
     }
 
-    /// Account working-set memory; fail closed when the ceiling is exceeded.
+    /// Charge memory that stays allocated for the rest of the job.
     ///
     /// # Errors
-    /// Returns a memory-limit quarantine error.
+    /// Returns a memory-limit error when the ceiling would be exceeded.
     pub fn account_memory(&self, bytes: u64, label: &str) -> Result<(), IntakeError> {
-        let next = self.memory_used.get().checked_add(bytes).ok_or_else(|| {
-            IntakeError::quarantine_rule(
-                QuarantineReason::MemoryLimitExceeded,
-                format!("memory accounting overflow while allocating {label}"),
-                "max_memory_bytes",
-            )
-        })?;
+        let next = self.memory_used.get().saturating_add(bytes);
         if next > self.limits.max_memory_bytes {
             return Err(IntakeError::quarantine_rule(
                 QuarantineReason::MemoryLimitExceeded,
-                format!("parser memory exceeds max_memory_bytes while allocating {label}"),
+                format!("working set exceeds max_memory_bytes while allocating {label}"),
                 "max_memory_bytes",
             ));
         }
@@ -97,18 +84,12 @@ impl<'a> ParseContext<'a> {
         Ok(())
     }
 
-    /// Account temporary storage usage (ZIP extract, etc.).
+    /// Charge temporary storage before it is written.
     ///
     /// # Errors
     /// Returns a size-limit quarantine error.
     pub fn account_temp_storage(&self, bytes: u64, label: &str) -> Result<(), IntakeError> {
-        let next = self.temp_used.get().checked_add(bytes).ok_or_else(|| {
-            IntakeError::quarantine_rule(
-                QuarantineReason::SizeLimitExceeded,
-                format!("temporary storage accounting overflow while writing {label}"),
-                "max_temporary_storage_bytes",
-            )
-        })?;
+        let next = self.temp_used.get().saturating_add(bytes);
         if next > self.limits.max_temporary_storage_bytes {
             return Err(IntakeError::quarantine_rule(
                 QuarantineReason::SizeLimitExceeded,
@@ -121,16 +102,19 @@ impl<'a> ParseContext<'a> {
         self.temp_used.set(next);
         Ok(())
     }
+}
 
-    /// Current accounted memory bytes (tests / diagnostics).
-    #[must_use]
-    pub fn memory_used(&self) -> u64 {
-        self.memory_used.get()
-    }
+/// Largest number of records returned to the caller; totals stay in the manifest.
+pub(crate) const MAX_PROJECTED_RECORDS: usize = 256;
 
-    /// Current accounted temporary storage bytes.
-    #[must_use]
-    pub fn temp_used(&self) -> u64 {
-        self.temp_used.get()
-    }
+/// Record how many parsed records were returned out of the total.
+pub(crate) fn note_projection(manifest: &mut IntakeManifest, projected: usize, total: u64) {
+    manifest.format_metadata.insert(
+        "record_projection".into(),
+        json!({
+            "returned": projected,
+            "total": total,
+            "truncated": (projected as u64) < total,
+        }),
+    );
 }

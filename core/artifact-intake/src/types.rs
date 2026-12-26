@@ -200,6 +200,7 @@ pub struct IntakeResult {
     /// Detected media type.
     pub detected_media_type: String,
     /// Declared media type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_media_type: Option<String>,
     /// Measured size.
     pub measured_size: u64,

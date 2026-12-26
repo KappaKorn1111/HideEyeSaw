@@ -34,7 +34,7 @@ pub enum IntakeCommand {
         /// Workspace containing quarantine/ and temporary/.
         workspace: PathBuf,
         /// Intake request.
-        request: IntakeRequest,
+        request: Box<IntakeRequest>,
         /// Optional tight test limits.
         #[serde(default)]
         use_test_limits: bool,

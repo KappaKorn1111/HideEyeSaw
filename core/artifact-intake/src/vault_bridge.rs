@@ -1,15 +1,16 @@
 //! Optional hand-off of accepted intake content into the HideEyeSaw evidence vault.
 
-use crate::error::{IntakeError, QuarantineReason};
+use crate::error::IntakeError;
 use crate::types::IntakeRequest;
 use hideeyesaw_domain::{ArtifactKind, ArtifactSourceType, AuditLog, Sha256Hex};
 use hideeyesaw_vault::{
-    ActorType, EncryptionConfig, IngestRequest, KeyProvider, TimestampQuality, Vault,
+    encryption::encryption_required, ActorType, EncryptionConfig, IngestRequest, KeyProvider,
+    TimestampQuality, Vault,
 };
 use std::sync::Arc;
 
-/// Options for vault hand-off. Production paths require an injected [`KeyProvider`]
-/// and a pre-initialized encrypted vault (or explicit non-production fixture mode).
+/// Options for vault hand-off: an injected [`KeyProvider`] and an existing encrypted
+/// vault, or explicit non-production fixture mode.
 #[derive(Clone)]
 pub struct VaultHandOff {
     /// Vault root directory.
@@ -21,59 +22,27 @@ pub struct VaultHandOff {
     pub allow_plaintext_synthetic_fixtures: bool,
 }
 
-/// Store accepted bytes into a configured vault.
-///
-/// Never generates a fresh random key per call. Never auto-creates a plaintext
-/// production vault. Fail closed when the vault/key provider is missing or store fails.
+/// Store accepted bytes in the configured vault, returning the vault artifact id.
 ///
 /// # Errors
-/// Returns vault-mapped intake errors.
+/// Fails when the vault is missing, is plaintext without the fixture flag, was
+/// created for another key reference, or cannot store the content.
 pub fn store_accepted_in_vault(
     handoff: &VaultHandOff,
     request: &IntakeRequest,
-    artifact_id: &str,
     bytes: &[u8],
-    sha256: Option<&str>,
-    size_bytes: u64,
+    sha256: &str,
     media_type: &str,
+    max_bytes: u64,
 ) -> Result<String, IntakeError> {
-    let digest = sha256.ok_or_else(|| {
-        IntakeError::reject(
-            QuarantineReason::IntegrityFailure,
-            "vault store requires sha256",
-        )
-    })?;
-    let sha = Sha256Hex::parse(digest).map_err(|err| IntakeError::Vault(err.to_string()))?;
-
-    let audit = AuditLog::new();
-    let keys = Arc::clone(&handoff.key_provider);
-    let vault_root = &handoff.vault_root;
-
-    let db = vault_root.join("metadata").join("vault.db");
-    let mut vault = if db.is_file() {
-        Vault::open(vault_root, keys, audit, 64 * 1024 * 1024)
-            .map_err(|err| IntakeError::Vault(err.to_string()))?
-    } else if handoff.allow_plaintext_synthetic_fixtures {
-        Vault::initialize_vault(
-            vault_root,
-            EncryptionConfig::synthetic_fixture_plaintext(),
-            keys,
-            audit,
-            64 * 1024 * 1024,
-        )
-        .map_err(|err| IntakeError::Vault(err.to_string()))?
-    } else {
-        return Err(IntakeError::Vault(
-            "vault is not initialized and plaintext synthetic fixture mode is not enabled; refuse hand-off"
-                .into(),
-        ));
-    };
+    let sha = Sha256Hex::parse(sha256).map_err(|err| IntakeError::Vault(err.to_string()))?;
+    let mut vault = open_vault(handoff, max_bytes)?;
 
     let ingest = IngestRequest {
         filename: request.declared_filename.clone(),
         media_type: media_type.to_string(),
         artifact_type: artifact_kind_for(media_type),
-        size_bytes,
+        size_bytes: bytes.len() as u64,
         sha256: sha,
         source_type: ArtifactSourceType::LocalImport,
         source_reference: request.source_reference.clone(),
@@ -94,14 +63,47 @@ pub fn store_accepted_in_vault(
         notes: request.notes.clone(),
         labels: Default::default(),
     };
-
     let result = vault
         .ingest_artifact(&ingest, bytes)
         .map_err(|err| IntakeError::Vault(err.to_string()))?;
+    Ok(result.artifact.id.to_string())
+}
 
-    let id = result.artifact.id.to_string();
-    let _ = artifact_id;
-    Ok(format!("vault://artifact/{id}"))
+fn open_vault(handoff: &VaultHandOff, max_bytes: u64) -> Result<Vault, IntakeError> {
+    let root = &handoff.vault_root;
+    let keys = Arc::clone(&handoff.key_provider);
+    if !root.join("metadata").join("vault.db").is_file() {
+        if !handoff.allow_plaintext_synthetic_fixtures {
+            return Err(IntakeError::Vault(
+                "vault is not initialized; intake never creates one outside synthetic fixture mode"
+                    .into(),
+            ));
+        }
+        return Vault::initialize_vault(
+            root,
+            EncryptionConfig::synthetic_fixture_plaintext(),
+            keys,
+            AuditLog::new(),
+            max_bytes,
+        )
+        .map_err(|err| IntakeError::Vault(err.to_string()));
+    }
+    let vault = Vault::open(root, keys, AuditLog::new(), max_bytes)
+        .map_err(|err| IntakeError::Vault(err.to_string()))?;
+    let encryption = vault.encryption_config();
+    if encryption_required(encryption) {
+        // Content written under a different key could not be read back later.
+        if encryption.key_reference != handoff.key_provider.key_reference() {
+            return Err(IntakeError::Vault(
+                "key provider reference does not match the vault's key reference".into(),
+            ));
+        }
+    } else if !handoff.allow_plaintext_synthetic_fixtures {
+        return Err(IntakeError::Vault(
+            "vault is not encrypted; refused outside synthetic fixture mode".into(),
+        ));
+    }
+    Ok(vault)
 }
 
 fn artifact_kind_for(media_type: &str) -> ArtifactKind {

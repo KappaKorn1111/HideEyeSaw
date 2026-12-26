@@ -55,9 +55,9 @@ pub struct IntakeLimits {
     pub max_manifest_entry_count: u32,
     /// Maximum processing time in seconds.
     pub max_processing_time_seconds: u64,
-    /// Soft memory ceiling in bytes for parser working sets.
+    /// Ceiling in bytes for content and records a job keeps in memory.
     pub max_memory_bytes: u64,
-    /// Maximum concurrent intake jobs (enforced by callers/orchestration).
+    /// Maximum concurrent intake jobs per workspace.
     pub max_concurrent_intake_jobs: u32,
     /// Maximum temporary storage usage in bytes.
     pub max_temporary_storage_bytes: u64,
@@ -134,9 +134,7 @@ impl IntakeLimits {
             max_manifest_entry_count: 32,
             max_processing_time_seconds: 5,
             max_memory_bytes: 4 * 1024 * 1024,
-            // Keep high so parallel cargo tests do not collide; concurrency is
-            // covered by a dedicated unit test with an explicit ceiling of 1.
-            max_concurrent_intake_jobs: 64,
+            max_concurrent_intake_jobs: 2,
             max_temporary_storage_bytes: 4 * 1024 * 1024,
             max_zip_entry_uncompressed_bytes: 4_096,
         }

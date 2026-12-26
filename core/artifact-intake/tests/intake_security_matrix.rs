@@ -49,24 +49,15 @@ fn workspace_config(dir: &std::path::Path, tight: bool) -> IntakeConfig {
     cfg
 }
 
+#[track_caller]
 fn assert_not_trusted(result: &hideeyesaw_artifact_intake::IntakeResult) {
-    assert!(
-        matches!(
-            result.quarantine_status,
-            QuarantineStatus::Pending | QuarantineStatus::Rejected | QuarantineStatus::None
-        ) || result.lifecycle_state != IntakeState::Accepted
-            || result.validation_status != hideeyesaw_artifact_intake::ValidationStatus::Passed
+    assert_eq!(result.lifecycle_state, IntakeState::Quarantined);
+    assert_eq!(result.quarantine_status, QuarantineStatus::Pending);
+    assert_eq!(
+        result.validation_status,
+        hideeyesaw_artifact_intake::ValidationStatus::Failed
     );
-    // Quarantine/reject paths must not claim trusted acceptance without quarantine reason.
-    if result.lifecycle_state == IntakeState::Quarantined
-        || result.lifecycle_state == IntakeState::Rejected
-    {
-        assert!(result.quarantine_reason.is_some() || !result.errors.is_empty());
-        assert_ne!(
-            result.validation_status,
-            hideeyesaw_artifact_intake::ValidationStatus::Passed
-        );
-    }
+    assert!(result.artifact_id.is_none());
 }
 
 // -------------------- JSON --------------------
@@ -128,15 +119,10 @@ fn json_invalid_escape_and_utf8() {
         notes: None,
     };
     let bundle = intake_with_recovery(&req, &cfg, &audit).unwrap();
-    assert!(matches!(
+    assert_eq!(
         bundle.result.quarantine_reason,
-        Some(
-            QuarantineReason::InvalidEncoding
-                | QuarantineReason::MalformedJson
-                | QuarantineReason::TypeMismatch
-                | QuarantineReason::UnsupportedType
-        )
-    ));
+        Some(QuarantineReason::UnsupportedType)
+    );
 }
 
 #[test]
@@ -176,10 +162,10 @@ fn json_resource_limits_nesting_array_string() {
         &audit,
     )
     .unwrap();
-    assert!(matches!(
+    assert_eq!(
         bundle.result.quarantine_reason,
-        Some(QuarantineReason::SizeLimitExceeded | QuarantineReason::EntryLimitExceeded)
-    ));
+        Some(QuarantineReason::SizeLimitExceeded)
+    );
 }
 
 // -------------------- XML --------------------
@@ -212,13 +198,10 @@ fn xml_external_entity_and_dtd_distinct() {
         &audit,
     )
     .unwrap();
-    assert!(matches!(
+    assert_eq!(
         bundle.result.quarantine_reason,
-        Some(
-            QuarantineReason::ExternalEntityPolicyViolation
-                | QuarantineReason::ExternalDtdPolicyViolation
-        )
-    ));
+        Some(QuarantineReason::ExternalEntityPolicyViolation)
+    );
 
     let dtd = r#"<?xml version="1.0"?><!DOCTYPE foo SYSTEM "http://evil.example/x.dtd"><foo/>"#;
     let bundle = intake_with_recovery(
@@ -312,10 +295,10 @@ fn csv_malformed_and_limits() {
         &audit,
     )
     .unwrap();
-    assert!(matches!(
+    assert_eq!(
         bundle.result.quarantine_reason,
         Some(QuarantineReason::MalformedCsv)
-    ));
+    );
 
     let many_cols = format!(
         "{},x\n{},1\n",
@@ -438,10 +421,10 @@ fn zip_rejects_absolute_duplicate_and_bomb_ratio() {
         notes: None,
     };
     let bundle = intake_with_recovery(&req, &cfg, &audit).unwrap();
-    assert!(matches!(
+    assert_eq!(
         bundle.result.quarantine_reason,
-        Some(QuarantineReason::PathTraversal | QuarantineReason::SuspiciousStructure)
-    ));
+        Some(QuarantineReason::PathTraversal)
+    );
 }
 
 #[test]

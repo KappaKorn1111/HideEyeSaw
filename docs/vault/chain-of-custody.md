@@ -10,7 +10,11 @@ Chain-of-custody events are append-only. Each event carries:
 
 ## Event types
 
-`created`, `received`, `imported`, `hashed`, `validated`, `stored`, `verified`, `duplicate_detected`, `accessed`, `exported`, `annotated`, `sealed`, `quarantined`, `released`, `archived`, `integrity_check_passed`, `integrity_check_failed`, `retrieval_failed`, `mutation_rejected`, `deletion_rejected`, `retention_action`.
+`created`, `received`, `imported`, `hashed`, `validated`, `stored`, `verified`, `duplicate_detected`, `accessed`, `exported`, `annotated`, `sealed`, `quarantined`, `released`, `archived`, `integrity_check_passed`, `integrity_check_failed`, `retrieval_failed`, `mutation_rejected`, `deletion_rejected`, `retention_action`, `rejected`, `lifecycle_transition`.
+
+## Intake chains
+
+Artifact intake writes one chain per intake request, before any vault artifact exists, so its events carry `intake_request_id` in `metadata` instead of an `artifact_id`. The chain is stored under `quarantine/audit/custody/{intake_request_id}/` and referenced as `custody://intake/{intake_request_id}`. Quarantine release and rejection extend the same chain. See [Artifact Intake](../intake/artifact-intake.md).
 
 ## Validation
 

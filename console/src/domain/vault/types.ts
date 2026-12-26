@@ -47,7 +47,9 @@ export type ChainEventType =
   | "retrieval_failed"
   | "mutation_rejected"
   | "deletion_rejected"
-  | "retention_action";
+  | "retention_action"
+  | "rejected"
+  | "lifecycle_transition";
 
 export interface VaultInspectionSummary {
   readonly initialized: boolean;

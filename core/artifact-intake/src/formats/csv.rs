@@ -1,11 +1,14 @@
 //! Safe CSV intake — formulas treated as data; neutralization only on export.
 
 use crate::error::{IntakeError, QuarantineReason};
-use crate::formats::{ParseContext, ParseOutcome};
+use crate::formats::{note_projection, ParseContext, ParseOutcome, MAX_PROJECTED_RECORDS};
 use crate::manifest::IntakeManifest;
 use crate::types::ValidationStatus;
 use csv::{ReaderBuilder, StringRecord};
 use serde_json::{json, Map, Value};
+
+/// Rows with a wrong column count listed individually before only a total is given.
+const MAX_LISTED_ROWS: u32 = 100;
 
 /// Detect a delimiter from a sample, preferring caller config then heuristics.
 #[must_use]
@@ -78,13 +81,7 @@ pub fn parse_csv(
     configured_delimiter: Option<u8>,
 ) -> Result<ParseOutcome, IntakeError> {
     let mut warnings = Vec::new();
-    if bytes.len() as u64 > ctx.limits.max_file_size_bytes {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::SizeLimitExceeded,
-            "CSV exceeds max_file_size_bytes",
-            "max_file_size_bytes",
-        ));
-    }
+    ctx.check_timeout()?;
     if std::str::from_utf8(bytes).is_err() {
         return Err(IntakeError::quarantine(
             QuarantineReason::InvalidEncoding,
@@ -118,13 +115,18 @@ pub fn parse_csv(
         ));
     }
 
+    for (idx, header) in headers.iter().enumerate() {
+        check_field_length(header, 0, idx, ctx)?;
+    }
+    let columns = column_keys(&headers, &mut warnings);
+
     let expected_cols = headers.len();
     let mut row_count = 0_u32;
+    let mut inconsistent_rows = 0_u32;
     let mut formula_count = 0_u32;
     let mut negative_numeric_count = 0_u32;
     let mut records: Vec<Map<String, Value>> = Vec::new();
 
-    ctx.account_memory(bytes.len() as u64, "csv_input_buffer")?;
     for result in reader.records() {
         ctx.check_timeout()?;
         let record: StringRecord = result.map_err(|err| {
@@ -156,21 +158,19 @@ pub fn parse_csv(
                 "max_csv_column_count",
             ));
         }
-        if expected_cols > 0 && record.len() != expected_cols {
-            warnings.push(format!(
-                "inconsistent column count at row {row_count}: expected {expected_cols}, got {}",
-                record.len()
-            ));
-        }
-        let mut row_map = Map::new();
-        for (idx, field) in record.iter().enumerate() {
-            if field.len() > ctx.limits.max_csv_field_length as usize {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::SizeLimitExceeded,
-                    format!("CSV field length exceeded at row {row_count} col {idx}"),
-                    "max_csv_field_length",
+        if record.len() != expected_cols {
+            inconsistent_rows += 1;
+            if inconsistent_rows <= MAX_LISTED_ROWS {
+                warnings.push(format!(
+                    "inconsistent column count at row {row_count}: expected {expected_cols}, got {}",
+                    record.len()
                 ));
             }
+        }
+        let project = records.len() < MAX_PROJECTED_RECORDS;
+        let mut row_map = Map::new();
+        for (idx, field) in record.iter().enumerate() {
+            check_field_length(field, row_count, idx, ctx)?;
             if is_formula_like(field) {
                 formula_count = formula_count.saturating_add(1);
             } else if field.trim_start().starts_with('-')
@@ -182,23 +182,36 @@ pub fn parse_csv(
             {
                 negative_numeric_count = negative_numeric_count.saturating_add(1);
             }
-            let key = headers
-                .get(idx)
-                .map_or_else(|| format!("col_{idx}"), str::to_string);
-            // Store raw field value — never mutate evidence for formula safety.
-            row_map.insert(key, Value::String(field.to_string()));
+            if project {
+                let key = columns
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_else(|| format!("col_{idx}"));
+                ctx.account_memory((key.len() + field.len()) as u64, "csv_record")?;
+                // Store raw field value — never mutate evidence for formula safety.
+                row_map.insert(key, Value::String(field.to_string()));
+            }
         }
-        if (records.len() as u32) < ctx.limits.max_manifest_entry_count.min(256) {
+        if project {
             records.push(row_map);
         }
     }
 
+    if inconsistent_rows > MAX_LISTED_ROWS {
+        warnings.push(format!(
+            "{inconsistent_rows} rows have an inconsistent column count; first {MAX_LISTED_ROWS} listed"
+        ));
+    }
     if formula_count > 0 {
         warnings.push(format!(
             "{formula_count} formula-like field(s) preserved as data; neutralize only on export"
         ));
     }
 
+    note_projection(&mut manifest, records.len(), u64::from(row_count));
+    manifest
+        .format_metadata
+        .insert("inconsistent_rows".into(), json!(inconsistent_rows));
     manifest.format_metadata.insert(
         "delimiter".into(),
         Value::String((delimiter as char).to_string()),
@@ -231,12 +244,46 @@ pub fn parse_csv(
     } else {
         ValidationStatus::PassedWithWarnings
     };
-    manifest.warnings.append(&mut warnings.clone());
     Ok(ParseOutcome {
         manifest,
         records,
         warnings,
     })
+}
+
+fn check_field_length(
+    field: &str,
+    row: u32,
+    column: usize,
+    ctx: &ParseContext<'_>,
+) -> Result<(), IntakeError> {
+    if field.len() > ctx.limits.max_csv_field_length as usize {
+        return Err(IntakeError::quarantine_rule(
+            QuarantineReason::SizeLimitExceeded,
+            format!("CSV field length exceeded at row {row} col {column}"),
+            "max_csv_field_length",
+        ));
+    }
+    Ok(())
+}
+
+/// Record keys per column; repeated headers are suffixed so no value is dropped.
+fn column_keys(headers: &StringRecord, warnings: &mut Vec<String>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::with_capacity(headers.len());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut repeated = false;
+    for (idx, header) in headers.iter().enumerate() {
+        let mut key = header.to_string();
+        while !seen.insert(key.clone()) {
+            repeated = true;
+            key = format!("{key}#{idx}");
+        }
+        keys.push(key);
+    }
+    if repeated {
+        warnings.push("repeated CSV header names were suffixed in normalized records".into());
+    }
+    keys
 }
 
 /// Reject unclosed quoted fields before the streaming CSV reader can soft-accept them.

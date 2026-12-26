@@ -267,6 +267,8 @@ fn parse_event_type(value: &str) -> Result<ChainEventType, VaultError> {
         "mutation_rejected" => Ok(ChainEventType::MutationRejected),
         "deletion_rejected" => Ok(ChainEventType::DeletionRejected),
         "retention_action" => Ok(ChainEventType::RetentionAction),
+        "rejected" => Ok(ChainEventType::Rejected),
+        "lifecycle_transition" => Ok(ChainEventType::LifecycleTransition),
         other => Err(VaultError::Validation(format!(
             "unknown chain event type: {other}"
         ))),

@@ -252,8 +252,12 @@ impl IntakeError {
         match self {
             Self::Quarantined { reason, .. } | Self::Rejected { reason, .. } => Some(*reason),
             Self::Timeout { .. } => Some(QuarantineReason::ProcessingTimeout),
-            Self::Vault(_) => Some(QuarantineReason::IntegrityFailure),
-            _ => None,
+            Self::Vault(_) | Self::HashMismatch { .. } => Some(QuarantineReason::IntegrityFailure),
+            Self::Unauthorized(_) => Some(QuarantineReason::UnauthorizedSource),
+            Self::Malformed(_) => Some(QuarantineReason::MalformedInput),
+            Self::MissingField(_) => Some(QuarantineReason::MissingProvenance),
+            Self::UnsafePath(_) => Some(QuarantineReason::PathTraversal),
+            Self::InvalidTransition { .. } | Self::Persistence(_) => None,
         }
     }
 }

@@ -1,12 +1,15 @@
 //! Safe XML intake — XXE/DTD/network disabled; distinct policy classifications.
 
 use crate::error::{IntakeError, QuarantineReason, XmlPolicyClass};
-use crate::formats::{ParseContext, ParseOutcome};
+use crate::formats::{note_projection, ParseContext, ParseOutcome};
 use crate::manifest::IntakeManifest;
 use crate::types::ValidationStatus;
-use quick_xml::events::Event;
-use quick_xml::reader::Reader;
+use quick_xml::events::{BytesDecl, BytesStart, Event};
+use quick_xml::name::ResolveResult;
+use quick_xml::reader::NsReader;
 use serde_json::{json, Map, Value};
+
+const MAX_PROJECTED_ELEMENTS: usize = 64;
 
 /// Parse XML without resolving external entities, DTDs, or network resources.
 ///
@@ -17,267 +20,281 @@ pub fn parse_xml(
     mut manifest: IntakeManifest,
     ctx: &ParseContext<'_>,
 ) -> Result<ParseOutcome, IntakeError> {
-    let mut warnings = Vec::new();
-    if bytes.len() as u64 > ctx.limits.max_file_size_bytes {
-        return Err(IntakeError::quarantine_rule(
-            QuarantineReason::SizeLimitExceeded,
-            "XML exceeds max_file_size_bytes",
-            "max_file_size_bytes",
-        ));
-    }
+    ctx.check_timeout()?;
+    let text = std::str::from_utf8(bytes).map_err(|_| not_utf8())?;
+    preflight_xml_policy(text)?;
 
-    // Pre-scan for forbidden constructs before any expansion.
-    preflight_xml_policy(bytes)?;
+    let mut reader = NsReader::from_str(text);
+    let mut scan = Scan {
+        ctx,
+        depth: 0,
+        max_depth: 0,
+        elements: 0,
+        roots: 0,
+        records: Vec::new(),
+    };
+    let mut processing_instructions = 0_u32;
+    let mut internal_dtd = false;
 
-    let text = std::str::from_utf8(bytes).map_err(|_| {
-        IntakeError::quarantine(
-            QuarantineReason::InvalidEncoding,
-            "XML content is not valid UTF-8",
-        )
-    })?;
-
-    let mut reader = Reader::from_str(text);
-    reader.config_mut().trim_text(false);
-    // quick-xml does not resolve external entities by default; still reject DTD/ENTITY.
-
-    let mut depth = 0_u32;
-    let mut max_depth = 0_u32;
-    let mut element_count = 0_u32;
-    let mut records: Vec<Map<String, Value>> = Vec::new();
-    let mut buf_events = 0_u32;
-
-    ctx.account_memory(bytes.len() as u64, "xml_input_buffer")?;
     loop {
         ctx.check_timeout()?;
-        match reader.read_event() {
-            Ok(Event::Start(e)) => {
-                depth = depth.saturating_add(1);
-                max_depth = max_depth.max(depth);
-                if depth > ctx.limits.max_xml_nesting_depth {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML nesting exceeds max_xml_nesting_depth",
-                        Some("max_xml_nesting_depth"),
-                    ));
-                }
-                element_count = element_count.saturating_add(1);
-                if element_count > ctx.limits.max_xml_element_count {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML element count exceeds max_xml_element_count",
-                        Some("max_xml_element_count"),
-                    ));
-                }
-                let attrs = e.attributes().count();
-                if attrs > ctx.limits.max_xml_attribute_count as usize {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML attribute count exceeds max_xml_attribute_count",
-                        Some("max_xml_attribute_count"),
-                    ));
-                }
-                // Reject xsi:schemaLocation / remote namespace fetches — treat as unsafe ref.
-                for attr in e.attributes().flatten() {
-                    let key = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                    let val = String::from_utf8_lossy(&attr.value);
-                    if key.ends_with("schemaLocation")
-                        || key.ends_with("noNamespaceSchemaLocation")
-                        || val.starts_with("http://")
-                        || val.starts_with("https://")
-                        || val.starts_with("file://")
-                    {
-                        // Attribute values that look like external refs are policy violations,
-                        // not necessarily malformed XML.
-                        if key.contains("schemaLocation")
-                            || val.starts_with("http://")
-                            || val.starts_with("https://")
-                            || val.starts_with("file://")
-                        {
-                            return Err(policy_err(
-                                XmlPolicyClass::UnsafeExternalReference,
-                                format!("unsafe external reference in attribute {key}"),
-                                None,
-                            ));
-                        }
-                    }
-                }
-                if records.len() < 64 {
-                    let mut rec = Map::new();
-                    rec.insert(
-                        "element".into(),
-                        Value::String(String::from_utf8_lossy(e.name().as_ref()).into()),
-                    );
-                    rec.insert("depth".into(), Value::from(depth));
-                    records.push(rec);
+        let event = reader.read_event().map_err(|err| malformed(&err))?;
+        match event {
+            Event::Start(element) => {
+                scan.element(&reader, &element)?;
+                scan.depth += 1;
+            }
+            Event::Empty(element) => scan.element(&reader, &element)?,
+            Event::End(_) => scan.depth = scan.depth.saturating_sub(1),
+            Event::Text(node) => {
+                scan.text_node(node.len())?;
+                let content = node.unescape().map_err(|err| malformed(&err))?;
+                if scan.depth == 0
+                    && !content
+                        .trim_matches(['\u{feff}', ' ', '\t', '\r', '\n'])
+                        .is_empty()
+                {
+                    return Err(malformed(&"text outside the root element"));
                 }
             }
-            Ok(Event::Empty(e)) => {
-                element_count = element_count.saturating_add(1);
-                if element_count > ctx.limits.max_xml_element_count {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML element count exceeds max_xml_element_count",
-                        Some("max_xml_element_count"),
-                    ));
-                }
-                let attrs = e.attributes().count();
-                if attrs > ctx.limits.max_xml_attribute_count as usize {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML attribute count exceeds max_xml_attribute_count",
-                        Some("max_xml_attribute_count"),
-                    ));
+            Event::CData(node) => {
+                scan.text_node(node.len())?;
+                if scan.depth == 0 {
+                    return Err(malformed(&"CDATA outside the root element"));
                 }
             }
-            Ok(Event::End(_)) => {
-                depth = depth.saturating_sub(1);
+            Event::Decl(declaration) => check_encoding(&declaration)?,
+            Event::PI(_) => processing_instructions += 1,
+            Event::DocType(doctype) => {
+                check_doctype(&doctype)?;
+                internal_dtd = true;
             }
-            Ok(Event::Text(t)) => {
-                let raw = t.as_ref();
-                if raw.len() > ctx.limits.max_xml_text_node_size as usize {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML text node exceeds max_xml_text_node_size",
-                        Some("max_xml_text_node_size"),
-                    ));
-                }
-            }
-            Ok(Event::CData(t)) => {
-                if t.as_ref().len() > ctx.limits.max_xml_text_node_size as usize {
-                    return Err(policy_err(
-                        XmlPolicyClass::ParserResourceLimit,
-                        "XML CDATA exceeds max_xml_text_node_size",
-                        Some("max_xml_text_node_size"),
-                    ));
-                }
-            }
-            Ok(Event::PI(pi)) => {
-                // Do not execute processing instructions; record warning.
-                warnings.push(format!(
-                    "processing instruction ignored (never executed): {}",
-                    String::from_utf8_lossy(pi.as_ref())
-                        .chars()
-                        .take(64)
-                        .collect::<String>()
-                ));
-            }
-            Ok(Event::DocType(dt)) => {
-                let body = String::from_utf8_lossy(dt.as_ref()).to_ascii_lowercase();
-                if body.contains("system") || body.contains("public") || body.contains("http") {
-                    return Err(policy_err(
-                        XmlPolicyClass::ExternalDtdPolicyViolation,
-                        "external DTD retrieval disabled",
-                        None,
-                    ));
-                }
-                if body.contains("entity") {
-                    return Err(policy_err(
-                        XmlPolicyClass::ExternalEntityPolicyViolation,
-                        "DTD entity declarations disabled",
-                        None,
-                    ));
-                }
-                warnings.push("internal DTD present but entities are not expanded".into());
-            }
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(err) => {
-                return Err(policy_err(
-                    XmlPolicyClass::MalformedXml,
-                    format!("malformed XML: {err}"),
-                    None,
-                ));
-            }
-        }
-        buf_events = buf_events.saturating_add(1);
-        if buf_events > ctx.limits.max_xml_element_count.saturating_mul(4) {
-            return Err(policy_err(
-                XmlPolicyClass::ParserResourceLimit,
-                "XML event count resource limit",
-                Some("max_xml_element_count"),
-            ));
+            Event::Comment(_) => {}
+            Event::Eof => break,
         }
     }
+    if scan.depth != 0 {
+        return Err(malformed(&"unclosed element at end of document"));
+    }
+    if scan.roots != 1 {
+        return Err(malformed(&"document must have exactly one root element"));
+    }
 
-    if depth != 0 {
-        return Err(policy_err(
-            XmlPolicyClass::MalformedXml,
-            "XML elements not balanced",
-            None,
+    let mut warnings = Vec::new();
+    if processing_instructions > 0 {
+        warnings.push(format!(
+            "{processing_instructions} processing instruction(s) ignored; never executed"
         ));
     }
+    if internal_dtd {
+        warnings.push("internal DTD present but not processed".into());
+    }
 
-    manifest
-        .format_metadata
-        .insert("element_count".into(), json!(element_count));
-    manifest
-        .format_metadata
-        .insert("max_depth".into(), json!(max_depth));
-    manifest.format_metadata.insert(
-        "external_entity_resolution".into(),
-        Value::String("disabled".into()),
-    );
-    manifest.format_metadata.insert(
-        "external_dtd_retrieval".into(),
-        Value::String("disabled".into()),
-    );
-    manifest.format_metadata.insert(
-        "network_access_during_parse".into(),
-        Value::String("disabled".into()),
-    );
+    note_projection(&mut manifest, scan.records.len(), u64::from(scan.elements));
+    for (key, value) in [
+        ("element_count", json!(scan.elements)),
+        ("max_depth", json!(scan.max_depth)),
+        ("external_entity_resolution", json!("disabled")),
+        ("external_dtd_retrieval", json!("disabled")),
+        ("network_access_during_parse", json!("disabled")),
+    ] {
+        manifest.format_metadata.insert(key.into(), value);
+    }
     manifest.validation_status = if warnings.is_empty() {
         ValidationStatus::Passed
     } else {
         ValidationStatus::PassedWithWarnings
     };
-    manifest.warnings.append(&mut warnings.clone());
     Ok(ParseOutcome {
         manifest,
-        records,
+        records: scan.records,
         warnings,
     })
 }
 
-fn policy_err(class: XmlPolicyClass, detail: impl Into<String>, rule: Option<&str>) -> IntakeError {
-    let reason = class.to_reason();
-    match rule {
-        Some(r) => IntakeError::quarantine_rule(reason, detail, r),
-        None => IntakeError::quarantine(reason, detail),
+struct Scan<'c> {
+    ctx: &'c ParseContext<'c>,
+    depth: u32,
+    max_depth: u32,
+    elements: u32,
+    roots: u32,
+    records: Vec<Map<String, Value>>,
+}
+
+impl Scan<'_> {
+    /// Apply limits and reference policy to a start or self-closing element.
+    fn element(
+        &mut self,
+        reader: &NsReader<&[u8]>,
+        element: &BytesStart<'_>,
+    ) -> Result<(), IntakeError> {
+        let limits = self.ctx.limits;
+        let depth = self.depth + 1;
+        if depth > limits.max_xml_nesting_depth {
+            return Err(limit(
+                "XML nesting exceeds max_xml_nesting_depth",
+                "max_xml_nesting_depth",
+            ));
+        }
+        self.max_depth = self.max_depth.max(depth);
+        self.roots += u32::from(self.depth == 0);
+        self.elements += 1;
+        if self.elements > limits.max_xml_element_count {
+            return Err(limit(
+                "XML element count exceeds max_xml_element_count",
+                "max_xml_element_count",
+            ));
+        }
+        require_namespace(&reader.resolve_element(element.name()).0)?;
+
+        let mut attributes = 0_u32;
+        for attribute in element.attributes() {
+            let attribute = attribute.map_err(|err| malformed(&err))?;
+            attributes += 1;
+            if attributes > limits.max_xml_attribute_count {
+                return Err(limit(
+                    "XML attribute count exceeds max_xml_attribute_count",
+                    "max_xml_attribute_count",
+                ));
+            }
+            let value = attribute.unescape_value().map_err(|err| malformed(&err))?;
+            // A namespace URI is an identifier and is never retrieved.
+            if attribute.key.as_namespace_binding().is_some() {
+                continue;
+            }
+            require_namespace(&reader.resolve_attribute(attribute.key).0)?;
+            let local = attribute.key.local_name();
+            let value = value.trim_start().to_ascii_lowercase();
+            if matches!(
+                local.as_ref(),
+                b"schemaLocation" | b"noNamespaceSchemaLocation"
+            ) || ["http://", "https://", "file://"]
+                .iter()
+                .any(|scheme| value.starts_with(scheme))
+            {
+                return Err(policy(
+                    XmlPolicyClass::UnsafeExternalReference,
+                    format!(
+                        "external reference in attribute {}",
+                        String::from_utf8_lossy(attribute.key.as_ref())
+                    ),
+                ));
+            }
+        }
+
+        if self.records.len() < MAX_PROJECTED_ELEMENTS {
+            let name = String::from_utf8_lossy(element.name().as_ref()).into_owned();
+            self.ctx.account_memory(name.len() as u64, "xml_record")?;
+            self.records.push(Map::from_iter([
+                ("element".to_string(), Value::String(name)),
+                ("depth".to_string(), json!(depth)),
+            ]));
+        }
+        Ok(())
+    }
+
+    fn text_node(&self, len: usize) -> Result<(), IntakeError> {
+        if len > self.ctx.limits.max_xml_text_node_size as usize {
+            return Err(limit(
+                "XML text node exceeds max_xml_text_node_size",
+                "max_xml_text_node_size",
+            ));
+        }
+        Ok(())
     }
 }
 
-fn preflight_xml_policy(bytes: &[u8]) -> Result<(), IntakeError> {
-    let lower = String::from_utf8_lossy(bytes).to_ascii_lowercase();
-    if lower.contains("<!entity") {
-        return Err(policy_err(
+fn require_namespace(resolved: &ResolveResult<'_>) -> Result<(), IntakeError> {
+    if let ResolveResult::Unknown(prefix) = resolved {
+        return Err(malformed(&format!(
+            "undeclared namespace prefix {}",
+            String::from_utf8_lossy(prefix)
+        )));
+    }
+    Ok(())
+}
+
+/// Content is validated as UTF-8, so a declaration of anything else is a mismatch.
+fn check_encoding(declaration: &BytesDecl<'_>) -> Result<(), IntakeError> {
+    let Some(encoding) = declaration.encoding() else {
+        return Ok(());
+    };
+    let encoding = encoding.map_err(|err| malformed(&err))?;
+    if encoding.eq_ignore_ascii_case(b"utf-8") || encoding.eq_ignore_ascii_case(b"us-ascii") {
+        Ok(())
+    } else {
+        Err(IntakeError::quarantine(
+            QuarantineReason::InvalidEncoding,
+            format!(
+                "unsupported XML encoding declaration: {}",
+                String::from_utf8_lossy(&encoding)
+            ),
+        ))
+    }
+}
+
+fn check_doctype(doctype: &[u8]) -> Result<(), IntakeError> {
+    let body = String::from_utf8_lossy(doctype).to_ascii_lowercase();
+    if body.contains("<!entity") {
+        return Err(policy(
             XmlPolicyClass::ExternalEntityPolicyViolation,
             "ENTITY declaration rejected",
-            None,
         ));
     }
-    if lower.contains("<!doctype")
-        && (lower.contains(" system ")
-            || lower.contains(" public ")
-            || lower.contains("http://")
-            || lower.contains("https://")
-            || lower.contains("file://"))
+    if body
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word == "system" || word == "public")
     {
-        return Err(policy_err(
+        return Err(policy(
             XmlPolicyClass::ExternalDtdPolicyViolation,
-            "external DTD in DOCTYPE rejected",
-            None,
-        ));
-    }
-    // Reject XInclude / remote stylesheet hints as unsafe external references.
-    if lower.contains("http://www.w3.org/2001/xinclude")
-        || lower.contains("xi:include")
-        || lower.contains("xml-stylesheet") && lower.contains("href=")
-    {
-        return Err(policy_err(
-            XmlPolicyClass::UnsafeExternalReference,
-            "XInclude or external stylesheet reference rejected",
-            None,
+            "external DTD retrieval disabled",
         ));
     }
     Ok(())
+}
+
+fn preflight_xml_policy(text: &str) -> Result<(), IntakeError> {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("<!entity") {
+        return Err(policy(
+            XmlPolicyClass::ExternalEntityPolicyViolation,
+            "ENTITY declaration rejected",
+        ));
+    }
+    if lower.contains("http://www.w3.org/2001/xinclude")
+        || lower.contains("<xi:include")
+        || lower.contains("<?xml-stylesheet")
+    {
+        return Err(policy(
+            XmlPolicyClass::UnsafeExternalReference,
+            "XInclude or external stylesheet reference rejected",
+        ));
+    }
+    Ok(())
+}
+
+fn not_utf8() -> IntakeError {
+    IntakeError::quarantine(
+        QuarantineReason::InvalidEncoding,
+        "XML content is not valid UTF-8",
+    )
+}
+
+fn malformed(detail: &dyn std::fmt::Display) -> IntakeError {
+    policy(
+        XmlPolicyClass::MalformedXml,
+        format!("malformed XML: {detail}"),
+    )
+}
+
+fn limit(detail: &str, rule: &str) -> IntakeError {
+    IntakeError::quarantine_rule(
+        XmlPolicyClass::ParserResourceLimit.to_reason(),
+        detail,
+        rule,
+    )
+}
+
+fn policy(class: XmlPolicyClass, detail: impl Into<String>) -> IntakeError {
+    IntakeError::quarantine(class.to_reason(), detail)
 }

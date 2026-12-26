@@ -24,12 +24,17 @@ function quarantineSourceLabel(source: QuarantineSummary["dataSource"]): string 
   }
 }
 
-export function EvidencePage() {
+export interface EvidencePageProps {
+  /** Quarantine posture to show; defaults to the labelled empty-session posture. */
+  readonly quarantine?: QuarantineSummary;
+}
+
+export function EvidencePage({
+  quarantine = EMPTY_QUARANTINE_POSTURE,
+}: EvidencePageProps) {
   const { online } = useOutletContext<OutletCtx>();
   const route = findRouteByPath("/evidence");
   const vault = EMPTY_VAULT_POSTURE;
-  // Typed local/injected model — not a live backend stub presented as real data.
-  const quarantine: QuarantineSummary = EMPTY_QUARANTINE_POSTURE;
 
   return (
     <PageFrame
@@ -96,12 +101,7 @@ export function EvidencePage() {
         </h2>
         <p>
           Unsupported or suspicious inputs remain in quarantine, separate from trusted
-          evidence. Release requires authorization. When a limit triggers quarantine or
-          rejection, the console surfaces the limit name
-          {quarantine.lastTriggeredLimit
-            ? ` (last: ${quarantine.lastTriggeredLimit})`
-            : " when present"}
-          .
+          evidence. Release requires authorization.
         </p>
         <p data-quarantine-source={quarantine.dataSource}>
           {quarantineSourceLabel(quarantine.dataSource)}.
@@ -121,6 +121,16 @@ export function EvidencePage() {
             label="Rejected"
             value={String(quarantine.rejectedCount)}
             status="informational"
+          />
+          <MetricCard
+            label="Last reason"
+            value={quarantine.lastReason ?? "None recorded"}
+            technical={quarantine.lastReason !== null}
+          />
+          <MetricCard
+            label="Last triggered limit"
+            value={quarantine.lastTriggeredLimit ?? "None recorded"}
+            technical={quarantine.lastTriggeredLimit !== null}
           />
         </div>
       </section>

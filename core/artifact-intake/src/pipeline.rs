@@ -1,34 +1,41 @@
 //! Unified secure artifact-intake pipeline.
+//!
+//! A source is opened once, through descriptors, and read once. Every later step,
+//! including quarantine after a failure, uses those captured bytes; the source path
+//! is never looked up again.
 
 use crate::concurrency::IntakeJobPermit;
-use crate::custody::IntakeCustodyLog;
+use crate::custody::{clamp_text, IntakeCustodyLog};
 use crate::detect::{detect_format, extension_of};
 use crate::error::{IntakeError, QuarantineReason};
 use crate::formats::{
     csv::parse_csv, directory::parse_directory, evtx::parse_evtx, json::parse_json, xml::parse_xml,
-    zip::parse_zip, ParseContext,
+    zip::parse_zip, ParseContext, ParseOutcome,
 };
-use crate::hash::sha256_hex;
-use crate::lifecycle::{IntakeLifecycle, IntakeState};
+use crate::lifecycle::{assert_intake_transition, IntakeLifecycle, IntakeState};
 use crate::limits::IntakeLimits;
 use crate::manifest::{base_manifest, IntakeManifest, ManifestKind};
-use crate::path_safety::{
-    ensure_under_root, object_kind, open_regular_nofollow, read_regular_nofollow,
-    sha256_regular_nofollow, FsObjectKind,
-};
+use crate::path_safety::{file_too_large, normalize_relative, DirFd, OpenedFile, ScopedSource};
 use crate::quarantine::QuarantineStore;
 use crate::types::{
     DetectedFormat, IntakeRequest, IntakeResult, IntegrityStatus, QuarantineStatus, SourceType,
     ValidationStatus,
 };
-use crate::vault_bridge::VaultHandOff;
+use crate::vault_bridge::{store_accepted_in_vault, VaultHandOff};
 use chrono::Utc;
 use hideeyesaw_domain::{AuditEvent, AuditLog, AuditOutcome, SCHEMA_VERSION};
-use serde_json::{Map, Value};
+use hideeyesaw_vault::{ActorType, ChainEventType};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+/// Chunk size for inline content, matching file reads.
+const INLINE_CHUNK: usize = 64 * 1024;
+/// Largest number of warnings the result and manifest schemas accept.
+const MAX_WARNINGS: usize = 10_000;
 
 /// Runtime configuration for an intake session.
 pub struct IntakeConfig {
@@ -95,82 +102,539 @@ pub struct IntakeBundle {
     pub records: Vec<Map<String, Value>>,
 }
 
-/// Execute the full intake flow for a request.
+/// Run intake and record its outcome, whether accepted, quarantined, or rejected.
+///
+/// Every outcome carries the same `intake_request_id` in its result, manifest,
+/// custody chain, and quarantine record.
 ///
 /// # Errors
-/// Returns structured intake errors; quarantine/reject paths still produce manifests
-/// via [`intake_with_recovery`].
-pub fn intake(
-    request: &IntakeRequest,
-    config: &IntakeConfig,
-    audit: &AuditLog,
-) -> Result<IntakeBundle, IntakeError> {
-    let _permit = IntakeJobPermit::acquire(&config.limits)?;
-    let started = Instant::now();
-    let intake_request_id = uuid::Uuid::now_v7().to_string();
-    let mut lifecycle = IntakeLifecycle::new();
-    let mut custody = IntakeCustodyLog::open(&config.quarantine_root)?;
-    intake_inner(
-        request,
-        config,
-        audit,
-        &mut lifecycle,
-        &mut custody,
-        &intake_request_id,
-        started,
-    )
-}
-
-/// Run intake and route quarantine/reject outcomes through the quarantine store.
-///
-/// Always returns an [`IntakeBundle`] describing the attempt (accepted, quarantined, or rejected).
-///
-/// # Errors
-/// Returns only when the failure cannot be recorded safely (e.g. missing auth fields).
+/// Returns an error only when no valid record of the attempt can be written: the
+/// request itself is incomplete, or the quarantine workspace cannot be written.
 pub fn intake_with_recovery(
     request: &IntakeRequest,
     config: &IntakeConfig,
     audit: &AuditLog,
 ) -> Result<IntakeBundle, IntakeError> {
-    let _permit = IntakeJobPermit::acquire(&config.limits)?;
+    validate_request(request)?;
     let started = Instant::now();
-    let intake_request_id = uuid::Uuid::now_v7().to_string();
-    let mut lifecycle = IntakeLifecycle::new();
-    let mut custody = IntakeCustodyLog::open(&config.quarantine_root)?;
-    match intake_inner(
+    let id = uuid::Uuid::now_v7().to_string();
+    let job_temp = config.temp_root.join(&id);
+    let ctx = ParseContext::new(&config.limits, &job_temp, started);
+    QuarantineStore::open(&config.quarantine_root)?;
+    let mut job = IntakeJob {
         request,
         config,
         audit,
-        &mut lifecycle,
-        &mut custody,
-        &intake_request_id,
-        started,
-    ) {
+        ctx: &ctx,
+        custody: IntakeCustodyLog::open(&config.quarantine_root, &id)?,
+        id,
+        lifecycle: IntakeLifecycle::new(),
+        captured: None,
+        detected: DetectedFormat::Unknown,
+        warnings: Vec::new(),
+    };
+    job.transition(
+        IntakeState::Preflight,
+        "authorization fields validated",
+        None,
+        Map::new(),
+    )?;
+    match job.run() {
         Ok(bundle) => Ok(bundle),
-        Err(err) => finalize_failure(
-            request,
-            config,
-            audit,
-            &mut custody,
-            intake_request_id,
-            lifecycle,
-            err,
-        ),
+        Err(failure) => job.record_failure(&failure),
     }
 }
 
-fn intake_inner(
-    request: &IntakeRequest,
-    config: &IntakeConfig,
-    audit: &AuditLog,
-    lifecycle: &mut IntakeLifecycle,
-    custody: &mut IntakeCustodyLog,
-    intake_request_id: &str,
-    started: Instant,
-) -> Result<IntakeBundle, IntakeError> {
-    let mut warnings: Vec<String> = Vec::new();
-    let errors: Vec<String> = Vec::new();
+/// Source content read exactly once.
+struct Captured {
+    bytes: Vec<u8>,
+    sha256: String,
+}
 
+/// An opened source, before its content is read.
+enum Source {
+    File(OpenedFile),
+    Inline,
+    Directory(DirFd),
+}
+
+/// A failure, naming the directory child that caused it when there is one.
+struct Failure {
+    error: IntakeError,
+    child: Option<String>,
+}
+
+impl From<IntakeError> for Failure {
+    fn from(error: IntakeError) -> Self {
+        Self { error, child: None }
+    }
+}
+
+struct IntakeJob<'a> {
+    request: &'a IntakeRequest,
+    config: &'a IntakeConfig,
+    audit: &'a AuditLog,
+    ctx: &'a ParseContext<'a>,
+    id: String,
+    lifecycle: IntakeLifecycle,
+    custody: IntakeCustodyLog,
+    captured: Option<Captured>,
+    detected: DetectedFormat,
+    warnings: Vec<String>,
+}
+
+impl IntakeJob<'_> {
+    fn run(&mut self) -> Result<IntakeBundle, Failure> {
+        let _permit = IntakeJobPermit::acquire(
+            &self.config.temp_root.join(".intake-slots"),
+            self.ctx.limits,
+        )?;
+        normalize_relative(&self.request.declared_filename)?;
+        let source = self.open_source()?;
+        self.ctx.check_timeout()?;
+
+        self.step(IntakeState::Hashing, "source opened within scope")?;
+        let directory = self.capture(source)?;
+
+        self.detected = match &self.captured {
+            Some(captured) => detect_format(
+                &captured.bytes,
+                extension_of(&self.request.declared_filename),
+            ),
+            None => DetectedFormat::Directory,
+        };
+        self.step(IntakeState::TypeDetected, self.detected.media_type())?;
+        self.step(IntakeState::Validating, "checking type policy")?;
+        self.check_type()?;
+
+        self.step(IntakeState::Parsing, self.detected.parser_name())?;
+        self.ctx.check_timeout()?;
+        let outcome = self.parse(directory.as_ref())?;
+        self.step(IntakeState::ManifestGenerated, "content validated")?;
+        self.accept(outcome).map_err(Failure::from)
+    }
+
+    /// Open the source without following symlinks or leaving its authorized root.
+    fn open_source(&self) -> Result<Source, IntakeError> {
+        let root = self
+            .request
+            .authorization
+            .authorized_root
+            .as_deref()
+            .map(Path::new);
+        let path = Path::new(&self.request.source_reference);
+        match self.request.source_type {
+            SourceType::Bytes => Ok(Source::Inline),
+            SourceType::File | SourceType::Archive => ScopedSource::resolve(root, path)?
+                .open_file()
+                .map(Source::File),
+            SourceType::Directory => {
+                if root.is_none() {
+                    return Err(IntakeError::Unauthorized(
+                        "directory intake requires authorization.authorized_root".into(),
+                    ));
+                }
+                ScopedSource::resolve(root, path)?
+                    .open_dir()
+                    .map(Source::Directory)
+            }
+        }
+    }
+
+    /// Read and hash the content once, enforcing limits on every chunk.
+    fn capture(&mut self, source: Source) -> Result<Option<DirFd>, IntakeError> {
+        let max = self.ctx.limits.max_file_size_bytes;
+        let mut bytes = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut on_chunk = |chunk: &[u8]| {
+            self.ctx.check_timeout()?;
+            self.ctx
+                .account_memory(chunk.len() as u64, "source_content")?;
+            hasher.update(chunk);
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        };
+        match source {
+            Source::Directory(dir) => return Ok(Some(dir)),
+            Source::File(file) => {
+                if file.size() > max {
+                    return Err(file_too_large());
+                }
+                file.read_stable(max, on_chunk)?;
+            }
+            Source::Inline => {
+                let text = self
+                    .request
+                    .inline_utf8
+                    .as_deref()
+                    .ok_or(IntakeError::MissingField("inline_utf8"))?;
+                if text.len() as u64 > max {
+                    return Err(file_too_large());
+                }
+                for chunk in text.as_bytes().chunks(INLINE_CHUNK) {
+                    on_chunk(chunk)?;
+                }
+            }
+        }
+        self.captured = Some(Captured {
+            sha256: hex::encode(hasher.finalize()),
+            bytes,
+        });
+        Ok(None)
+    }
+
+    fn check_type(&self) -> Result<(), IntakeError> {
+        if self.detected == DetectedFormat::Unknown {
+            return Err(IntakeError::quarantine(
+                QuarantineReason::UnsupportedType,
+                "unsupported or undetectable media type",
+            ));
+        }
+        if let Some(declared) = declared_media_type(self.request) {
+            if self.detected != DetectedFormat::Directory
+                && !declared_matches(&declared, self.detected)
+            {
+                return Err(IntakeError::quarantine(
+                    QuarantineReason::TypeMismatch,
+                    format!(
+                        "declared media type {declared} does not match detected {}",
+                        self.detected.media_type()
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Parse inside a private temporary directory that is always removed.
+    fn parse(&mut self, directory: Option<&DirFd>) -> Result<ParseOutcome, Failure> {
+        let temp = self.ctx.temp_root;
+        fs::create_dir_all(temp)
+            .map_err(|err| IntakeError::Persistence(format!("temp mkdir: {err}")))?;
+        let outcome = self.parse_content(directory);
+        if let Err(err) = fs::remove_dir_all(temp) {
+            self.warnings
+                .push(format!("temporary files could not be removed: {err}"));
+        }
+        outcome
+    }
+
+    fn parse_content(&self, directory: Option<&DirFd>) -> Result<ParseOutcome, Failure> {
+        let manifest = self.base_manifest(ManifestKind::from_format(self.detected));
+        if let Some(dir) = directory {
+            return parse_directory(dir, manifest, self.ctx).map_err(|err| Failure {
+                error: err.error,
+                child: err.child,
+            });
+        }
+        let bytes = self
+            .captured
+            .as_ref()
+            .map_or(&[][..], |captured| captured.bytes.as_slice());
+        let outcome = match self.detected {
+            DetectedFormat::Json => parse_json(bytes, manifest, self.ctx),
+            DetectedFormat::Xml => parse_xml(bytes, manifest, self.ctx),
+            DetectedFormat::Csv => parse_csv(bytes, manifest, self.ctx, self.config.csv_delimiter),
+            DetectedFormat::Zip => parse_zip(
+                bytes,
+                manifest,
+                self.ctx,
+                self.request.authorization.allow_encrypted_archives,
+            ),
+            DetectedFormat::Evtx => parse_evtx(bytes, manifest, self.ctx),
+            DetectedFormat::Directory | DetectedFormat::Unknown => Err(IntakeError::quarantine(
+                QuarantineReason::UnsupportedType,
+                "no parser for detected type",
+            )),
+        };
+        outcome.map_err(Failure::from)
+    }
+
+    fn accept(&mut self, outcome: ParseOutcome) -> Result<IntakeBundle, IntakeError> {
+        let mut manifest = outcome.manifest;
+        self.warnings.extend(outcome.warnings);
+
+        let handoff = match (&self.config.vault, &self.captured) {
+            (Some(vault), Some(captured)) => {
+                let artifact_id = store_accepted_in_vault(
+                    vault,
+                    self.request,
+                    &captured.bytes,
+                    &captured.sha256,
+                    self.detected.media_type(),
+                    self.ctx.limits.max_file_size_bytes,
+                )?;
+                // Recorded at once so a later failure still shows what the vault holds.
+                self.custody.record(
+                    ChainEventType::Stored,
+                    (ActorType::Service, &self.request.authorization.actor_id),
+                    "content stored in evidence vault",
+                    Some(&self.request.source_reference),
+                    Some(&format!("vault://artifact/{artifact_id}")),
+                    Map::new(),
+                )?;
+                manifest.artifact_id = Some(artifact_id);
+                manifest.integrity_status = IntegrityStatus::Verified;
+                "stored"
+            }
+            (Some(_), None) => {
+                self.warnings.push(
+                    "directory inventory only: file contents were not stored in the vault".into(),
+                );
+                "not_stored_directory_inventory_only"
+            }
+            (None, _) => "not_configured",
+        };
+        if manifest.artifact_id.is_none() {
+            manifest.artifact_id = Some(uuid::Uuid::now_v7().to_string());
+        }
+        if self.detected == DetectedFormat::Directory {
+            manifest.integrity_status = IntegrityStatus::Calculated;
+            for child in &manifest.child_entries {
+                self.custody.record(
+                    ChainEventType::Imported,
+                    (ActorType::Service, &self.request.authorization.actor_id),
+                    "directory child accepted",
+                    Some(&self.request.source_reference),
+                    Some(&child.normalized_member_path),
+                    Map::from_iter([
+                        ("entry_type".to_string(), json!(child.entry_type)),
+                        ("sha256".to_string(), json!(child.member_sha256)),
+                    ]),
+                )?;
+            }
+        }
+        manifest
+            .format_metadata
+            .insert("vault_handoff".into(), json!(handoff));
+        manifest.warnings = bounded(std::mem::take(&mut self.warnings));
+        manifest.validation_status = if manifest.warnings.is_empty() {
+            ValidationStatus::Passed
+        } else {
+            ValidationStatus::PassedWithWarnings
+        };
+        self.persist(&manifest)?;
+        self.step(IntakeState::Accepted, "intake accepted")?;
+        Ok(self.bundle(manifest, outcome.records, None, None))
+    }
+
+    /// Quarantine or reject using only what was already captured.
+    fn record_failure(&mut self, failure: &Failure) -> Result<IntakeBundle, IntakeError> {
+        let error = &failure.error;
+        let reason = error
+            .quarantine_reason()
+            .unwrap_or(QuarantineReason::ParserFailure);
+        let detail = clamp_text(&error.to_string());
+        let limit = match error {
+            IntakeError::Quarantined { rule, .. } => rule.clone(),
+            IntakeError::Timeout { .. } => Some("max_processing_time_seconds".into()),
+            _ => None,
+        };
+        let mut target = match error {
+            IntakeError::Persistence(_) | IntakeError::InvalidTransition { .. } => {
+                IntakeState::Failed
+            }
+            IntakeError::Rejected { .. } | IntakeError::Unauthorized(_) => IntakeState::Rejected,
+            _ if self.captured.is_some() => IntakeState::Quarantined,
+            IntakeError::Vault(_) => IntakeState::Failed,
+            _ => IntakeState::Rejected,
+        };
+        if assert_intake_transition(self.lifecycle.state, target).is_err() {
+            target = IntakeState::Failed;
+        }
+
+        let actor = &self.request.authorization.actor_id;
+        let mut quarantine_id = None;
+        if let (IntakeState::Quarantined, Some(captured)) = (target, &self.captured) {
+            let record = QuarantineStore::open(&self.config.quarantine_root)?.store_pending(
+                &self.id,
+                &self.request.source_reference,
+                Some(&captured.sha256),
+                Some(captured.bytes.len() as u64),
+                self.detected.media_type(),
+                reason,
+                limit.as_deref(),
+                actor,
+                None,
+                Some(&captured.bytes),
+            )?;
+            quarantine_id = Some(record.quarantine_id);
+        }
+        if let Some(child) = &failure.child {
+            self.custody.record(
+                ChainEventType::Rejected,
+                (ActorType::Service, actor),
+                &detail,
+                Some(&self.request.source_reference),
+                Some(child),
+                Map::from_iter([("reason".to_string(), json!(reason.as_str()))]),
+            )?;
+        }
+
+        let (kind, quarantine_status) = match target {
+            IntakeState::Quarantined => (ManifestKind::QuarantinedInput, QuarantineStatus::Pending),
+            IntakeState::Rejected => (ManifestKind::RejectedInput, QuarantineStatus::Rejected),
+            _ => (ManifestKind::RejectedInput, QuarantineStatus::None),
+        };
+        let mut manifest = self.base_manifest(kind);
+        if !self
+            .lifecycle
+            .history
+            .iter()
+            .any(|(_, to)| *to == IntakeState::Parsing)
+        {
+            manifest.parser_name = DetectedFormat::Unknown.parser_name().into();
+        }
+        manifest.validation_status = ValidationStatus::Failed;
+        manifest.quarantine_status = quarantine_status;
+        manifest.quarantine_reason = Some(reason);
+        manifest.errors.push(detail.clone());
+        manifest.warnings = bounded(std::mem::take(&mut self.warnings));
+        let mut metadata = Map::from_iter([("reason".to_string(), json!(reason.as_str()))]);
+        if let Some(limit) = &limit {
+            metadata.insert("triggered_limit".into(), json!(limit));
+            manifest
+                .format_metadata
+                .insert("triggered_limit".into(), json!(limit));
+        }
+        self.persist(&manifest)?;
+        let destination = quarantine_id
+            .as_ref()
+            .map(|id| format!("quarantine://{id}"));
+        self.transition(target, &detail, destination.as_deref(), metadata)?;
+        Ok(self.bundle(manifest, Vec::new(), limit, quarantine_id))
+    }
+
+    fn step(&mut self, to: IntakeState, reason: &str) -> Result<(), IntakeError> {
+        self.transition(to, reason, None, Map::new())
+    }
+
+    /// Change state only once the transition is valid and in the custody chain.
+    fn transition(
+        &mut self,
+        to: IntakeState,
+        reason: &str,
+        destination: Option<&str>,
+        mut metadata: Map<String, Value>,
+    ) -> Result<(), IntakeError> {
+        let from = self.lifecycle.state;
+        assert_intake_transition(from, to)?;
+        metadata.insert("from_state".into(), json!(from));
+        metadata.insert("to_state".into(), json!(to));
+        if let (IntakeState::TypeDetected, Some(captured)) = (to, &self.captured) {
+            metadata.insert("sha256".into(), json!(captured.sha256));
+        }
+        let actor = &self.request.authorization.actor_id;
+        self.custody.record(
+            custody_event(to),
+            (ActorType::Service, actor),
+            reason,
+            Some(&self.request.source_reference),
+            destination,
+            metadata,
+        )?;
+        self.lifecycle.transition(to)?;
+        let denied = matches!(
+            to,
+            IntakeState::Quarantined | IntakeState::Rejected | IntakeState::Failed
+        );
+        self.audit.record(AuditEvent {
+            actor_id: actor.clone(),
+            action: format!("intake.transition.{}", to.as_str()),
+            occurred_at: Utc::now(),
+            outcome: if denied {
+                AuditOutcome::Denied
+            } else {
+                AuditOutcome::Allowed
+            },
+            reason: denied.then(|| reason.to_string()),
+            job_id: None,
+            correlation_id: Some(self.id.clone()),
+        });
+        Ok(())
+    }
+
+    fn base_manifest(&self, kind: ManifestKind) -> IntakeManifest {
+        let request = self.request;
+        let mut manifest = base_manifest(
+            &self.id,
+            &request.source_reference,
+            request.source_type_str(),
+            &request.authorization.case_id,
+            &request.declared_filename,
+            &normalize_relative(&request.declared_filename)
+                .unwrap_or_else(|_| "unavailable".into()),
+            self.detected,
+            declared_media_type(request),
+            self.captured
+                .as_ref()
+                .map_or(0, |captured| captured.bytes.len() as u64),
+            self.captured
+                .as_ref()
+                .map(|captured| captured.sha256.clone()),
+            request.acquired_at,
+            provenance_map(request),
+            kind,
+        );
+        manifest.chain_of_custody_reference = Some(self.custody.reference());
+        manifest
+    }
+
+    fn persist(&self, manifest: &IntakeManifest) -> Result<(), IntakeError> {
+        let path = self
+            .config
+            .quarantine_root
+            .join("manifests")
+            .join(format!("{}.intake.json", self.id));
+        let canonical = manifest
+            .to_canonical_json()
+            .map_err(IntakeError::Persistence)?;
+        fs::write(&path, canonical)
+            .map_err(|err| IntakeError::Persistence(format!("manifest write: {err}")))
+    }
+
+    fn bundle(
+        &self,
+        manifest: IntakeManifest,
+        records: Vec<Map<String, Value>>,
+        triggered_limit: Option<String>,
+        quarantine_id: Option<String>,
+    ) -> IntakeBundle {
+        let result = IntakeResult {
+            schema_version: SCHEMA_VERSION.to_string(),
+            intake_request_id: self.id.clone(),
+            artifact_id: manifest.artifact_id.clone(),
+            source_reference: manifest.source_reference.clone(),
+            source_type: self.request.source_type,
+            detected_media_type: manifest.detected_media_type.clone(),
+            declared_media_type: manifest.declared_media_type.clone(),
+            measured_size: manifest.size_bytes,
+            sha256: manifest.sha256.clone(),
+            intake_timestamp: Utc::now(),
+            parser_used: manifest.parser_name.clone(),
+            validation_status: manifest.validation_status,
+            quarantine_status: manifest.quarantine_status,
+            lifecycle_state: self.lifecycle.state,
+            warnings: manifest.warnings.clone(),
+            errors: manifest.errors.clone(),
+            quarantine_reason: manifest.quarantine_reason,
+            triggered_limit,
+            provenance: manifest.provenance.clone(),
+            manifest_reference: Some(manifest.manifest_id.clone()),
+            chain_of_custody_reference: manifest.chain_of_custody_reference.clone(),
+            quarantine_id,
+        };
+        IntakeBundle {
+            result,
+            manifest,
+            lifecycle: self.lifecycle.clone(),
+            records,
+        }
+    }
+}
+
+/// Require every field without which no schema-valid record could be written.
+fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
     request
         .authorization
         .validate()
@@ -178,686 +642,66 @@ fn intake_inner(
     if request.collection_method.trim().is_empty() {
         return Err(IntakeError::MissingField("collection_method"));
     }
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::Preflight,
-    )?;
-    check_timeout(started, &config.limits)?;
-
-    let (bytes, source_path, measured_hint): (Vec<u8>, Option<PathBuf>, u64) = match request
-        .source_type
-    {
-        SourceType::Bytes => {
-            let Some(text) = &request.inline_utf8 else {
-                return Err(IntakeError::MissingField("inline_utf8"));
-            };
-            let b = text.as_bytes().to_vec();
-            if b.len() as u64 > config.limits.max_file_size_bytes {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::SizeLimitExceeded,
-                    "inline bytes exceed max_file_size_bytes",
-                    "max_file_size_bytes",
-                ));
-            }
-            if b.len() as u64 > config.limits.max_memory_bytes {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::MemoryLimitExceeded,
-                    "inline bytes exceed max_memory_bytes",
-                    "max_memory_bytes",
-                ));
-            }
-            let len = b.len() as u64;
-            (b, None, len)
-        }
-        SourceType::File | SourceType::Archive => {
-            let path = PathBuf::from(&request.source_reference);
-            if let Some(root) = &request.authorization.authorized_root {
-                let root = PathBuf::from(root);
-                ensure_under_root(&root, &path)?;
-            }
-            let kind = object_kind(&path)?;
-            if kind == FsObjectKind::Symlink {
-                return Err(IntakeError::quarantine(
-                    QuarantineReason::UnsafeSymlink,
-                    "source path is a symlink",
-                ));
-            }
-            if kind == FsObjectKind::Special {
-                return Err(IntakeError::quarantine(
-                    QuarantineReason::SpecialFile,
-                    "source path is a special file",
-                ));
-            }
-            if kind == FsObjectKind::Dir {
-                return Err(IntakeError::Malformed(
-                    "file/archive source_type cannot be a directory; use directory".into(),
-                ));
-            }
-            let (mut file, size) = open_regular_nofollow(&path)?;
-            if size > config.limits.max_file_size_bytes {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::SizeLimitExceeded,
-                    "file exceeds max_file_size_bytes",
-                    "max_file_size_bytes",
-                ));
-            }
-            if size > config.limits.max_memory_bytes {
-                return Err(IntakeError::quarantine_rule(
-                    QuarantineReason::MemoryLimitExceeded,
-                    "file exceeds max_memory_bytes for in-memory intake",
-                    "max_memory_bytes",
-                ));
-            }
-            let mut buf = Vec::new();
-            std::io::Read::read_to_end(&mut file, &mut buf)
-                .map_err(|err| IntakeError::Persistence(format!("read source failed: {err}")))?;
-            if buf.len() as u64 != size {
-                warnings.push(format!(
-                    "size changed during read (meta={size}, read={})",
-                    buf.len()
-                ));
-            }
-            let len = buf.len() as u64;
-            (buf, Some(path), len)
-        }
-        SourceType::Directory => (
-            Vec::new(),
-            Some(PathBuf::from(&request.source_reference)),
-            0,
-        ),
-    };
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::Hashing,
-    )?;
-    check_timeout(started, &config.limits)?;
-
-    let (sha256, measured_size, detected) = if request.source_type == SourceType::Directory {
-        transition(
-            lifecycle,
-            custody,
-            audit,
-            intake_request_id,
-            &request.authorization.actor_id,
-            &request.source_reference,
-            IntakeState::TypeDetected,
-        )?;
-        (None, 0, DetectedFormat::Directory)
-    } else {
-        let digest = sha256_hex(&bytes);
-        let ext = extension_of(&request.declared_filename);
-        let detected = detect_format(&bytes, ext);
-        transition(
-            lifecycle,
-            custody,
-            audit,
-            intake_request_id,
-            &request.authorization.actor_id,
-            &request.source_reference,
-            IntakeState::TypeDetected,
-        )?;
+    for (field, value, max) in [
+        ("source_reference", request.source_reference.as_str(), 2_048),
         (
-            Some(digest),
-            measured_hint.max(bytes.len() as u64),
-            detected,
-        )
-    };
-
-    if let Some(declared) = &request.declared_media_type {
-        if !declared.is_empty()
-            && detected != DetectedFormat::Unknown
-            && detected != DetectedFormat::Directory
-            && !declared_matches(declared, detected)
-        {
-            return Err(IntakeError::quarantine(
-                QuarantineReason::TypeMismatch,
-                format!(
-                    "declared media type {declared} does not match detected {}",
-                    detected.media_type()
-                ),
-            ));
+            "declared_filename",
+            request.declared_filename.as_str(),
+            1_024,
+        ),
+        ("case_id", request.authorization.case_id.as_str(), 512),
+        ("actor_id", request.authorization.actor_id.as_str(), 512),
+    ] {
+        if value.trim().is_empty() {
+            return Err(IntakeError::MissingField(field));
+        }
+        if value.chars().count() > max {
+            return Err(IntakeError::Malformed(format!(
+                "{field} exceeds {max} characters"
+            )));
         }
     }
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::Validating,
-    )?;
-    check_timeout(started, &config.limits)?;
-
-    if detected == DetectedFormat::Unknown && request.source_type != SourceType::Directory {
-        return Err(IntakeError::quarantine(
-            QuarantineReason::UnsupportedType,
-            "unsupported or undetectable media type",
+    if declared_media_type(request).is_some_and(|media| media.chars().count() > 256) {
+        return Err(IntakeError::Malformed(
+            "declared_media_type exceeds 256 characters".into(),
         ));
     }
-
-    let provenance = provenance_map(request);
-    let kind = if detected == DetectedFormat::Unknown {
-        ManifestKind::SingleFile
-    } else {
-        ManifestKind::from_format(detected)
-    };
-    let mut manifest = base_manifest(
-        intake_request_id,
-        &request.source_reference,
-        request.source_type_str(),
-        &request.authorization.case_id,
-        &request.declared_filename,
-        &request.declared_filename.replace('\\', "/"),
-        detected,
-        request.declared_media_type.clone(),
-        measured_size,
-        sha256.clone(),
-        request.acquired_at,
-        provenance.clone(),
-        kind,
-    );
-
-    let job_temp = config.temp_root.join(intake_request_id);
-    fs::create_dir_all(&job_temp)
-        .map_err(|err| IntakeError::Persistence(format!("temp mkdir: {err}")))?;
-    let cleanup = TempGuard(job_temp.clone());
-
-    let ctx = ParseContext::new(&config.limits, &cleanup.0, started);
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::Parsing,
-    )?;
-    check_timeout(started, &config.limits)?;
-
-    let parse_outcome = match detected {
-        DetectedFormat::Json => parse_json(&bytes, manifest, &ctx)?,
-        DetectedFormat::Xml => parse_xml(&bytes, manifest, &ctx)?,
-        DetectedFormat::Csv => parse_csv(&bytes, manifest, &ctx, config.csv_delimiter)?,
-        DetectedFormat::Zip => parse_zip(
-            &bytes,
-            manifest,
-            &ctx,
-            request.authorization.allow_encrypted_archives,
-        )?,
-        DetectedFormat::Evtx => parse_evtx(&bytes, manifest, &ctx)?,
-        DetectedFormat::Directory => {
-            let Some(path) = source_path.as_ref() else {
-                return Err(IntakeError::MissingField("source_reference"));
-            };
-            let Some(root) = request.authorization.authorized_root.as_ref() else {
-                return Err(IntakeError::Unauthorized(
-                    "directory intake requires authorization.authorized_root".into(),
-                ));
-            };
-            let root = PathBuf::from(root);
-            let root_canon = fs::canonicalize(&root).map_err(|err| {
-                IntakeError::Unauthorized(format!("authorized_root invalid: {err}"))
-            })?;
-            let source_canon = ensure_under_root(&root_canon, path)?;
-            let outcome = parse_directory(&root_canon, &source_canon, manifest, &ctx)?;
-            // Chain-of-custody event per child (accepted path; rejects raise earlier).
-            for child in &outcome.manifest.child_entries {
-                let mut meta = Map::new();
-                meta.insert(
-                    "child_path".into(),
-                    Value::String(child.normalized_member_path.clone()),
-                );
-                meta.insert("entry_type".into(), Value::String(child.entry_type.clone()));
-                let _ = custody.record(
-                    "directory_child_intake",
-                    intake_request_id,
-                    &request.authorization.actor_id,
-                    "directory child ingested",
-                    Some(&request.source_reference),
-                    Some(&child.normalized_member_path),
-                    meta,
-                )?;
-            }
-            outcome
-        }
-        DetectedFormat::Unknown => {
-            return Err(IntakeError::quarantine(
-                QuarantineReason::UnsupportedType,
-                "no parser for detected type",
-            ));
-        }
-    };
-
-    warnings.extend(parse_outcome.warnings.iter().cloned());
-    manifest = parse_outcome.manifest;
-    let records = parse_outcome.records;
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::ManifestGenerated,
-    )?;
-
-    QuarantineStore::open(&config.quarantine_root)?;
-    persist_intake_manifest(&config.quarantine_root, intake_request_id, &manifest)?;
-
-    let artifact_id = uuid::Uuid::now_v7().to_string();
-    manifest.artifact_id = Some(artifact_id.clone());
-    manifest.integrity_status = if sha256.is_some() {
-        IntegrityStatus::Verified
-    } else {
-        IntegrityStatus::Calculated
-    };
-
-    // Optional vault hand-off — fail closed on store error (never accept with only a warning).
-    let mut chain_ref = None;
-    if let Some(vault) = &config.vault {
-        if request.source_type != SourceType::Directory && !bytes.is_empty() {
-            let reference = crate::vault_bridge::store_accepted_in_vault(
-                vault,
-                request,
-                &artifact_id,
-                &bytes,
-                sha256.as_deref(),
-                measured_size,
-                detected.media_type(),
-            )?;
-            chain_ref = Some(reference);
-            manifest.chain_of_custody_reference = chain_ref.clone();
-        }
-    }
-    if chain_ref.is_none() {
-        // Always retain an intake custody reference even without vault hand-off.
-        let coc = custody.record(
-            "intake_accepted",
-            intake_request_id,
-            &request.authorization.actor_id,
-            "intake accepted",
-            Some(&request.source_reference),
-            None,
-            Map::new(),
-        )?;
-        chain_ref = Some(coc);
-        manifest.chain_of_custody_reference = chain_ref.clone();
-    }
-
-    transition(
-        lifecycle,
-        custody,
-        audit,
-        intake_request_id,
-        &request.authorization.actor_id,
-        &request.source_reference,
-        IntakeState::Accepted,
-    )?;
-
-    manifest.validation_status = if warnings.is_empty() {
-        ValidationStatus::Passed
-    } else {
-        ValidationStatus::PassedWithWarnings
-    };
-    manifest.warnings = warnings.clone();
-    // Re-persist accepted manifest with artifact id / CoC.
-    persist_intake_manifest(&config.quarantine_root, intake_request_id, &manifest)?;
-
-    let result = IntakeResult {
-        schema_version: SCHEMA_VERSION.to_string(),
-        intake_request_id: intake_request_id.to_string(),
-        artifact_id: Some(artifact_id),
-        source_reference: request.source_reference.clone(),
-        source_type: request.source_type,
-        detected_media_type: detected.media_type().to_string(),
-        declared_media_type: request.declared_media_type.clone(),
-        measured_size,
-        sha256,
-        intake_timestamp: Utc::now(),
-        parser_used: detected.parser_name().to_string(),
-        validation_status: manifest.validation_status,
-        quarantine_status: QuarantineStatus::None,
-        lifecycle_state: lifecycle.state,
-        warnings,
-        errors,
-        quarantine_reason: None,
-        triggered_limit: None,
-        provenance,
-        manifest_reference: Some(manifest.manifest_id.clone()),
-        chain_of_custody_reference: chain_ref,
-        quarantine_id: None,
-    };
-
-    drop(cleanup);
-    Ok(IntakeBundle {
-        result,
-        manifest,
-        lifecycle: lifecycle.clone(),
-        records,
-    })
-}
-
-fn finalize_failure(
-    request: &IntakeRequest,
-    config: &IntakeConfig,
-    audit: &AuditLog,
-    custody: &mut IntakeCustodyLog,
-    intake_request_id: String,
-    mut lifecycle: IntakeLifecycle,
-    err: IntakeError,
-) -> Result<IntakeBundle, IntakeError> {
-    let reason = err
-        .quarantine_reason()
-        .unwrap_or(QuarantineReason::ParserFailure);
-    let detail = err.to_string();
-    let triggered = match &err {
-        IntakeError::Quarantined { rule, .. } => rule.clone(),
-        IntakeError::Timeout { .. } => Some("max_processing_time_seconds".into()),
-        _ => None,
-    };
-
-    // Never follow symlinks when recovering bytes for quarantine.
-    let (sha256, size, bytes_opt) = match request.source_type {
-        SourceType::Bytes => {
-            let b = request
-                .inline_utf8
-                .as_ref()
-                .map(|s| s.as_bytes().to_vec())
-                .unwrap_or_default();
-            if b.is_empty() {
-                (None, None, None)
-            } else {
-                let digest = sha256_hex(&b);
-                let len = b.len() as u64;
-                (Some(digest), Some(len), Some(b))
-            }
-        }
-        SourceType::File | SourceType::Archive => {
-            let path = Path::new(&request.source_reference);
-            match object_kind(path) {
-                Ok(FsObjectKind::Symlink) => {
-                    // Record metadata only — do not reopen/follow into quarantine.
-                    (None, None, None)
-                }
-                Ok(FsObjectKind::File) => {
-                    match sha256_regular_nofollow(path, config.limits.max_file_size_bytes) {
-                        Ok((digest, len)) => {
-                            let bytes =
-                                read_regular_nofollow(path, config.limits.max_file_size_bytes).ok();
-                            (Some(digest), Some(len), bytes)
-                        }
-                        Err(_) => (None, None, None),
-                    }
-                }
-                _ => (None, None, None),
-            }
-        }
-        SourceType::Directory => (None, None, None),
-    };
-
-    let store = QuarantineStore::open(&config.quarantine_root)?;
-    let (quarantine_status, quarantine_id, manifest_kind, final_state) = match &err {
-        IntakeError::Rejected { .. } => (
-            QuarantineStatus::Rejected,
-            None,
-            ManifestKind::RejectedInput,
-            IntakeState::Rejected,
-        ),
-        IntakeError::Quarantined { .. } | IntakeError::Timeout { .. } => {
-            if sha256.is_none() {
-                (
-                    QuarantineStatus::Rejected,
-                    None,
-                    ManifestKind::RejectedInput,
-                    IntakeState::Rejected,
-                )
-            } else {
-                let rec = store.store_pending(
-                    &intake_request_id,
-                    &request.source_reference,
-                    sha256.as_deref(),
-                    size,
-                    request
-                        .declared_media_type
-                        .as_deref()
-                        .unwrap_or("application/octet-stream"),
-                    reason,
-                    triggered.as_deref(),
-                    &request.authorization.actor_id,
-                    None,
-                    bytes_opt.as_deref(),
-                )?;
-                let mut meta = Map::new();
-                meta.insert(
-                    "quarantine_id".into(),
-                    Value::String(rec.quarantine_id.clone()),
-                );
-                meta.insert("reason".into(), Value::String(reason.as_str().to_string()));
-                let _ = custody.record(
-                    "quarantined",
-                    &intake_request_id,
-                    &request.authorization.actor_id,
-                    &format!("quarantined: {reason}"),
-                    Some(&request.source_reference),
-                    Some(&format!("quarantine://{}", rec.quarantine_id)),
-                    meta,
-                )?;
-                (
-                    QuarantineStatus::Pending,
-                    Some(rec.quarantine_id),
-                    ManifestKind::QuarantinedInput,
-                    IntakeState::Quarantined,
-                )
-            }
-        }
-        IntakeError::Vault(_) => {
-            // Vault failure after parse — quarantine/reject with integrity failure.
-            if let Some(digest) = sha256.as_deref() {
-                let rec = store.store_pending(
-                    &intake_request_id,
-                    &request.source_reference,
-                    Some(digest),
-                    size,
-                    request
-                        .declared_media_type
-                        .as_deref()
-                        .unwrap_or("application/octet-stream"),
-                    QuarantineReason::IntegrityFailure,
-                    Some("vault_store"),
-                    &request.authorization.actor_id,
-                    None,
-                    bytes_opt.as_deref(),
-                )?;
-                (
-                    QuarantineStatus::Pending,
-                    Some(rec.quarantine_id),
-                    ManifestKind::QuarantinedInput,
-                    IntakeState::Quarantined,
-                )
-            } else {
-                (
-                    QuarantineStatus::Rejected,
-                    None,
-                    ManifestKind::RejectedInput,
-                    IntakeState::Failed,
-                )
-            }
-        }
-        _ => (
-            QuarantineStatus::None,
-            None,
-            ManifestKind::RejectedInput,
-            IntakeState::Failed,
-        ),
-    };
-
-    // Transition through the lifecycle state machine (no raw overwrite).
-    if !lifecycle.state.is_terminal() {
-        // Prefer valid quarantine/reject transitions from the current active state.
-        let target = final_state;
-        if lifecycle.transition(target).is_err() {
-            // Fall back: active → failed, or leave if already terminal.
-            if lifecycle.state.is_active() {
-                let _ = lifecycle.transition(IntakeState::Failed);
-            }
-        } else {
-            let _ = custody.record_transition(
-                &intake_request_id,
-                &request.authorization.actor_id,
-                lifecycle
-                    .history
-                    .last()
-                    .map_or("received", |(f, _)| f.as_str()),
-                target.as_str(),
-                &request.source_reference,
-            );
-        }
-    }
-
-    let mut manifest = base_manifest(
-        &intake_request_id,
-        &request.source_reference,
-        request.source_type_str(),
-        &request.authorization.case_id,
-        &request.declared_filename,
-        &request.declared_filename.replace('\\', "/"),
-        DetectedFormat::Unknown,
-        request.declared_media_type.clone(),
-        size.unwrap_or(0),
-        sha256.clone(),
-        request.acquired_at,
-        provenance_map(request),
-        manifest_kind,
-    );
-    manifest.validation_status = ValidationStatus::Failed;
-    manifest.quarantine_status = quarantine_status;
-    manifest.quarantine_reason = Some(reason);
-    manifest.errors.push(detail.clone());
-    if let Some(rule) = &triggered {
-        manifest
-            .format_metadata
-            .insert("triggered_limit".into(), Value::String(rule.clone()));
-    }
-
-    let coc = custody.record(
-        final_state.as_str(),
-        &intake_request_id,
-        &request.authorization.actor_id,
-        &format!("{reason}: {detail}"),
-        Some(&request.source_reference),
-        quarantine_id
-            .as_ref()
-            .map(|id| format!("quarantine://{id}"))
-            .as_deref(),
-        Map::new(),
-    )?;
-    manifest.chain_of_custody_reference = Some(coc.clone());
-
-    // Persist manifests for quarantined and rejected inputs as well as accepted ones.
-    let _ = persist_intake_manifest(&config.quarantine_root, &intake_request_id, &manifest);
-
-    audit.record(AuditEvent {
-        actor_id: request.authorization.actor_id.clone(),
-        action: format!("intake.{}", final_state.as_str()),
-        occurred_at: Utc::now(),
-        outcome: AuditOutcome::Denied,
-        reason: Some(format!("{reason}: {detail}")),
-        job_id: None,
-        correlation_id: Some(intake_request_id.clone()),
-    });
-
-    let result = IntakeResult {
-        schema_version: SCHEMA_VERSION.to_string(),
-        intake_request_id,
-        artifact_id: None,
-        source_reference: request.source_reference.clone(),
-        source_type: request.source_type,
-        detected_media_type: "application/octet-stream".into(),
-        declared_media_type: request.declared_media_type.clone(),
-        measured_size: size.unwrap_or(0),
-        sha256,
-        intake_timestamp: Utc::now(),
-        parser_used: "none".into(),
-        validation_status: ValidationStatus::Failed,
-        quarantine_status,
-        lifecycle_state: lifecycle.state,
-        warnings: Vec::new(),
-        errors: vec![detail],
-        quarantine_reason: Some(reason),
-        triggered_limit: triggered,
-        provenance: provenance_map(request),
-        manifest_reference: Some(manifest.manifest_id.clone()),
-        chain_of_custody_reference: Some(coc),
-        quarantine_id,
-    };
-
-    Ok(IntakeBundle {
-        result,
-        manifest,
-        lifecycle,
-        records: Vec::new(),
-    })
-}
-
-fn persist_intake_manifest(
-    quarantine_root: &Path,
-    intake_request_id: &str,
-    manifest: &IntakeManifest,
-) -> Result<(), IntakeError> {
-    let manifest_path = quarantine_root
-        .join("manifests")
-        .join(format!("{intake_request_id}.intake.json"));
-    let canonical = manifest
-        .to_canonical_json()
-        .map_err(IntakeError::Persistence)?;
-    fs::write(&manifest_path, canonical)
-        .map_err(|err| IntakeError::Persistence(format!("manifest write: {err}")))
-}
-
-fn transition(
-    lifecycle: &mut IntakeLifecycle,
-    custody: &mut IntakeCustodyLog,
-    audit: &AuditLog,
-    intake_request_id: &str,
-    actor_id: &str,
-    source_reference: &str,
-    to: IntakeState,
-) -> Result<(), IntakeError> {
-    let from = lifecycle.state;
-    lifecycle.transition(to)?;
-    audit.record(AuditEvent {
-        actor_id: actor_id.to_string(),
-        action: format!("intake.transition.{}", to.as_str()),
-        occurred_at: Utc::now(),
-        outcome: AuditOutcome::Allowed,
-        reason: None,
-        job_id: None,
-        correlation_id: Some(intake_request_id.to_string()),
-    });
-    let _ = custody.record_transition(
-        intake_request_id,
-        actor_id,
-        from.as_str(),
-        to.as_str(),
-        source_reference,
-    )?;
     Ok(())
+}
+
+fn declared_media_type(request: &IntakeRequest) -> Option<String> {
+    request
+        .declared_media_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|media| !media.is_empty())
+        .map(str::to_string)
+}
+
+const fn custody_event(to: IntakeState) -> ChainEventType {
+    match to {
+        IntakeState::Preflight => ChainEventType::Received,
+        IntakeState::TypeDetected => ChainEventType::Hashed,
+        IntakeState::ManifestGenerated => ChainEventType::Validated,
+        IntakeState::Accepted => ChainEventType::Imported,
+        IntakeState::Quarantined => ChainEventType::Quarantined,
+        IntakeState::Rejected => ChainEventType::Rejected,
+        IntakeState::Received
+        | IntakeState::Hashing
+        | IntakeState::Validating
+        | IntakeState::Parsing
+        | IntakeState::Failed => ChainEventType::LifecycleTransition,
+    }
+}
+
+/// Fit warnings to the schema, stating how many were left out.
+fn bounded(mut warnings: Vec<String>) -> Vec<String> {
+    let omitted = warnings.len().saturating_sub(MAX_WARNINGS);
+    if omitted > 0 {
+        warnings.truncate(MAX_WARNINGS - 1);
+        warnings.push(format!("{} further warnings omitted", omitted + 1));
+    }
+    warnings.iter().map(|warning| clamp_text(warning)).collect()
 }
 
 fn provenance_map(request: &IntakeRequest) -> Map<String, Value> {
@@ -895,23 +739,6 @@ fn declared_matches(declared: &str, detected: DetectedFormat) -> bool {
         DetectedFormat::Evtx => d.contains("evtx") || d.contains("ms-evtx"),
         DetectedFormat::Directory => d.contains("directory") || d.contains("folder"),
         DetectedFormat::Unknown => true,
-    }
-}
-
-fn check_timeout(started: Instant, limits: &IntakeLimits) -> Result<(), IntakeError> {
-    if started.elapsed().as_secs() > limits.max_processing_time_seconds {
-        return Err(IntakeError::Timeout {
-            seconds: limits.max_processing_time_seconds,
-        });
-    }
-    Ok(())
-}
-
-struct TempGuard(PathBuf);
-
-impl Drop for TempGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

@@ -1,169 +1,157 @@
-//! Chain-of-custody style event recording for intake (separate from vault CAS).
+//! Chain-of-custody log for intake requests.
+//!
+//! Every intake request owns one hash-linked chain of vault
+//! [`ChainOfCustodyEvent`]s. Later quarantine decisions reopen and extend the
+//! same chain, so [`hideeyesaw_vault::chain::validate_chain`] covers a request
+//! from receipt through review.
 
 use crate::error::IntakeError;
-use crate::hash::sha256_hex;
 use chrono::Utc;
-use hideeyesaw_domain::SCHEMA_VERSION;
-use serde_json::{json, Map, Value};
+use hideeyesaw_domain::{Metadata, Sha256Hex};
+use hideeyesaw_vault::chain::{build_chain_event, validate_chain};
+use hideeyesaw_vault::{ActorType, ChainEventType, ChainOfCustodyEvent};
+use serde_json::{Map, Value};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Append-only intake chain-of-custody log rooted under quarantine/audit.
-#[derive(Debug, Clone)]
+/// Longest reason or reference accepted by the custody event schema.
+const MAX_TEXT_CHARS: usize = 2_048;
+
+/// Append-only custody chain for one intake request.
+#[derive(Debug)]
 pub struct IntakeCustodyLog {
-    root: PathBuf,
-    previous_hash: Option<String>,
+    dir: PathBuf,
+    intake_request_id: String,
+    next_sequence: usize,
+    previous_hash: Option<Sha256Hex>,
 }
 
 impl IntakeCustodyLog {
-    /// Open (or create) the custody directory under `quarantine_root/audit/custody`.
+    /// Open the chain for `intake_request_id`, creating it when absent.
     ///
     /// # Errors
-    /// Returns persistence errors.
-    pub fn open(quarantine_root: impl Into<PathBuf>) -> Result<Self, IntakeError> {
-        let root = quarantine_root.into().join("audit").join("custody");
-        fs::create_dir_all(&root)
+    /// Fails on persistence errors or when the stored chain does not validate.
+    pub fn open(quarantine_root: &Path, intake_request_id: &str) -> Result<Self, IntakeError> {
+        let events = load_custody_chain(quarantine_root, intake_request_id)?;
+        let report = validate_chain(&events);
+        if !report.valid {
+            return Err(IntakeError::Persistence(format!(
+                "custody chain is broken: {}",
+                report.break_description.unwrap_or_default()
+            )));
+        }
+        let dir = chain_dir(quarantine_root, intake_request_id)?;
+        fs::create_dir_all(&dir)
             .map_err(|err| IntakeError::Persistence(format!("custody mkdir: {err}")))?;
         Ok(Self {
-            root,
-            previous_hash: None,
+            dir,
+            intake_request_id: intake_request_id.to_string(),
+            next_sequence: events.len(),
+            previous_hash: events.last().map(|event| event.event_hash.clone()),
         })
     }
 
-    /// Record a custody event and return its event id / hash reference.
+    /// Stable reference to this chain.
+    #[must_use]
+    pub fn reference(&self) -> String {
+        format!("custody://intake/{}", self.intake_request_id)
+    }
+
+    /// Append one event.
     ///
     /// # Errors
-    /// Returns persistence errors.
+    /// Returns persistence errors; an existing event is never overwritten.
     pub fn record(
         &mut self,
-        event_type: &str,
-        intake_request_id: &str,
-        actor_id: &str,
+        event_type: ChainEventType,
+        (actor_type, actor_id): (ActorType, &str),
         reason: &str,
         source_reference: Option<&str>,
         destination_reference: Option<&str>,
-        metadata: Map<String, Value>,
-    ) -> Result<String, IntakeError> {
-        let event_id = uuid::Uuid::now_v7().to_string();
-        let action_timestamp = Utc::now().to_rfc3339();
-        let mut preimage = Map::new();
-        preimage.insert(
-            "schema_version".into(),
-            Value::String(SCHEMA_VERSION.into()),
-        );
-        preimage.insert("event_id".into(), Value::String(event_id.clone()));
-        preimage.insert("event_type".into(), Value::String(event_type.into()));
-        preimage.insert(
+        mut metadata: Map<String, Value>,
+    ) -> Result<(), IntakeError> {
+        metadata.insert(
             "intake_request_id".into(),
-            Value::String(intake_request_id.into()),
+            Value::String(self.intake_request_id.clone()),
         );
-        preimage.insert("actor_type".into(), Value::String("service".into()));
-        preimage.insert("actor_id".into(), Value::String(actor_id.into()));
-        preimage.insert(
-            "action_timestamp".into(),
-            Value::String(action_timestamp.clone()),
-        );
-        preimage.insert("reason".into(), Value::String(reason.into()));
-        if let Some(src) = source_reference {
-            preimage.insert("source_reference".into(), Value::String(src.into()));
-        }
-        if let Some(dst) = destination_reference {
-            preimage.insert("destination_reference".into(), Value::String(dst.into()));
-        }
-        if let Some(prev) = &self.previous_hash {
-            preimage.insert("previous_event_hash".into(), Value::String(prev.clone()));
-        }
-        preimage.insert("metadata".into(), Value::Object(metadata));
-
-        let canonical = hideeyesaw_domain::canonicalize(&hideeyesaw_domain::sort_value(
-            Value::Object(preimage.clone()),
-        ))
-        .map_err(|err| IntakeError::Persistence(format!("custody canonicalize: {err}")))?;
-        let event_hash = sha256_hex(canonical.as_bytes());
-        preimage.insert("event_hash".into(), Value::String(event_hash.clone()));
-
-        let path = self.root.join(format!("{event_id}.json"));
-        if path.exists() {
-            return Err(IntakeError::Persistence(
-                "custody event object already exists (no overwrite)".into(),
-            ));
-        }
-        let text = hideeyesaw_domain::canonicalize(&hideeyesaw_domain::sort_value(Value::Object(
-            preimage,
-        )))
-        .map_err(|err| IntakeError::Persistence(format!("custody write canonicalize: {err}")))?;
-        fs::write(&path, text)
-            .map_err(|err| IntakeError::Persistence(format!("custody write: {err}")))?;
-        self.previous_hash = Some(event_hash);
-        Ok(format!("custody://intake/{event_id}"))
-    }
-
-    /// Convenience for lifecycle transitions.
-    ///
-    /// # Errors
-    /// Returns persistence errors.
-    pub fn record_transition(
-        &mut self,
-        intake_request_id: &str,
-        actor_id: &str,
-        from: &str,
-        to: &str,
-        source_reference: &str,
-    ) -> Result<String, IntakeError> {
-        let mut meta = Map::new();
-        meta.insert("from".into(), Value::String(from.into()));
-        meta.insert("to".into(), Value::String(to.into()));
-        self.record(
-            "intake_transition",
-            intake_request_id,
-            actor_id,
-            &format!("intake lifecycle {from} -> {to}"),
-            Some(source_reference),
+        let event = build_chain_event(
+            event_type,
             None,
-            meta,
+            None,
+            actor_type,
+            actor_id,
+            Utc::now(),
+            clamp_text(reason),
+            source_reference.map(clamp_text),
+            destination_reference.map(clamp_text),
+            self.previous_hash.clone(),
+            Metadata::from_map(metadata)
+                .map_err(|err| IntakeError::Persistence(format!("custody metadata: {err}")))?,
+            None,
         )
-    }
-
-    /// Root path for diagnostics.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
+        .map_err(|err| IntakeError::Persistence(format!("custody event: {err}")))?;
+        let text = hideeyesaw_domain::canonicalize(&event)
+            .map_err(|err| IntakeError::Persistence(format!("custody canonicalize: {err}")))?;
+        let path = self.dir.join(format!("{:08}.json", self.next_sequence));
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(text.as_bytes()))
+            .map_err(|err| IntakeError::Persistence(format!("custody write: {err}")))?;
+        self.next_sequence += 1;
+        self.previous_hash = Some(event.event_hash);
+        Ok(())
     }
 }
 
-/// Helper used when only a single event is needed without chaining state.
+/// Load the custody chain for an intake request, oldest event first.
 ///
 /// # Errors
-/// Returns persistence errors.
-pub fn record_standalone_custody(
+/// Returns persistence errors for unreadable or malformed events.
+pub fn load_custody_chain(
     quarantine_root: &Path,
-    event_type: &str,
     intake_request_id: &str,
-    actor_id: &str,
-    reason: &str,
-    source_reference: Option<&str>,
-    destination_reference: Option<&str>,
-    metadata: Map<String, Value>,
-) -> Result<String, IntakeError> {
-    let mut log = IntakeCustodyLog::open(quarantine_root)?;
-    log.record(
-        event_type,
-        intake_request_id,
-        actor_id,
-        reason,
-        source_reference,
-        destination_reference,
-        metadata,
-    )
+) -> Result<Vec<ChainOfCustodyEvent>, IntakeError> {
+    let dir = chain_dir(quarantine_root, intake_request_id)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(IntakeError::Persistence(format!("custody list: {err}"))),
+    };
+    let mut paths = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| IntakeError::Persistence(format!("custody list: {err}")))?;
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            let text = fs::read_to_string(path)
+                .map_err(|err| IntakeError::Persistence(format!("custody read: {err}")))?;
+            serde_json::from_str(&text)
+                .map_err(|err| IntakeError::Persistence(format!("custody parse: {err}")))
+        })
+        .collect()
 }
 
-/// Build a small metadata map.
-#[must_use]
-pub fn meta_kv(pairs: &[(&str, Value)]) -> Map<String, Value> {
-    let mut map = Map::new();
-    for (k, v) in pairs {
-        map.insert((*k).into(), v.clone());
-    }
-    let _ = json!({});
-    map
+fn chain_dir(quarantine_root: &Path, intake_request_id: &str) -> Result<PathBuf, IntakeError> {
+    require_uuid(intake_request_id, "intake_request_id")?;
+    Ok(quarantine_root
+        .join("audit")
+        .join("custody")
+        .join(intake_request_id))
+}
+
+/// Require an identifier to be a UUID before it becomes part of a path.
+pub(crate) fn require_uuid(value: &str, field: &str) -> Result<(), IntakeError> {
+    uuid::Uuid::try_parse(value)
+        .map(|_| ())
+        .map_err(|_| IntakeError::UnsafePath(format!("{field} must be a UUID")))
+}
+
+/// Bound text to the schema maximum without splitting a character.
+pub(crate) fn clamp_text(text: &str) -> String {
+    text.chars().take(MAX_TEXT_CHARS).collect()
 }

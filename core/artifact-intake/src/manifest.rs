@@ -1,6 +1,6 @@
 //! Normalized intake manifests with deterministic field ordering.
 
-use crate::error::QuarantineReason;
+use crate::error::{IntakeError, QuarantineReason};
 use crate::types::{
     DetectedFormat, IntegrityStatus, QuarantineStatus, ValidationStatus, ValueOrigin,
     PARSER_VERSION,
@@ -8,6 +8,9 @@ use crate::types::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+
+/// Longest member path the manifest schema accepts.
+const MAX_MEMBER_PATH_CHARS: usize = 2_048;
 
 /// Manifest kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +204,6 @@ impl IntakeManifest {
 pub struct ManifestBuilder {
     manifest: IntakeManifest,
     max_children: u32,
-    truncated: bool,
 }
 
 impl ManifestBuilder {
@@ -211,23 +213,29 @@ impl ManifestBuilder {
         Self {
             manifest,
             max_children,
-            truncated: false,
         }
     }
 
-    /// Push a child entry if under the limit; otherwise record truncation warning.
-    pub fn push_child(&mut self, child: ManifestChildEntry) {
+    /// Push a child entry.
+    ///
+    /// # Errors
+    /// Fails beyond `max_manifest_entry_count`; a partial manifest would hide content.
+    pub fn push_child(&mut self, child: ManifestChildEntry) -> Result<(), IntakeError> {
         if self.manifest.child_entries.len() as u32 >= self.max_children {
-            if !self.truncated {
-                self.manifest.warnings.push(format!(
-                    "manifest child entries truncated at max_manifest_entry_count={}",
-                    self.max_children
-                ));
-                self.truncated = true;
-            }
-            return;
+            return Err(IntakeError::quarantine_rule(
+                QuarantineReason::EntryLimitExceeded,
+                "manifest children exceed max_manifest_entry_count",
+                "max_manifest_entry_count",
+            ));
+        }
+        if child.member_path.chars().count() > MAX_MEMBER_PATH_CHARS {
+            return Err(IntakeError::quarantine(
+                QuarantineReason::SuspiciousStructure,
+                format!("member path exceeds {MAX_MEMBER_PATH_CHARS} characters"),
+            ));
         }
         self.manifest.child_entries.push(child);
+        Ok(())
     }
 
     /// Sort children by normalized path for deterministic manifests.

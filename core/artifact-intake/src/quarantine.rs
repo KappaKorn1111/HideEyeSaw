@@ -1,7 +1,10 @@
 //! Quarantine workflow — separate from trusted evidence storage.
 
+use crate::custody::{require_uuid, IntakeCustodyLog};
 use crate::error::{IntakeError, QuarantineReason};
+use crate::hash::sha256_file;
 use chrono::{DateTime, Utc};
+use hideeyesaw_vault::{ActorType, ChainEventType};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -143,11 +146,6 @@ impl QuarantineStore {
         let quarantine_id = uuid::Uuid::now_v7().to_string();
         let content_name = format!("{quarantine_id}.bin");
         let content_path = self.root.join("pending").join(&content_name);
-        if content_path.exists() {
-            return Err(IntakeError::Persistence(
-                "quarantine object already exists (no overwrite)".into(),
-            ));
-        }
         if let Some(bytes) = content {
             let mut file = fs::OpenOptions::new()
                 .write(true)
@@ -171,7 +169,7 @@ impl QuarantineStore {
             actor_id: actor_id.to_string(),
             original_artifact_id: original_artifact_id.map(str::to_string),
             review_status: ReviewStatus::Pending,
-            content_relative_path: Some(format!("pending/{content_name}")),
+            content_relative_path: content.map(|_| format!("pending/{content_name}")),
             audit_event_id: audit_event_id.clone(),
             metadata: Map::new(),
         };
@@ -189,136 +187,144 @@ impl QuarantineStore {
     /// Explicit release from quarantine after authorization.
     ///
     /// # Errors
-    /// Returns persistence or validation errors.
+    /// Fails without actor and justification, for records not pending, and when
+    /// the stored content no longer matches its recorded SHA-256.
     pub fn release(
         &self,
         quarantine_id: &str,
         actor_id: &str,
         justification: &str,
     ) -> Result<QuarantineRecord, IntakeError> {
-        if justification.trim().is_empty() {
-            return Err(IntakeError::Unauthorized(
-                "release requires non-empty justification".into(),
-            ));
-        }
-        let mut record = self.load_record(quarantine_id)?;
-        if record.review_status == ReviewStatus::AcceptedAfterReview {
-            // Idempotent success.
-            return Ok(record);
-        }
-        if record.review_status != ReviewStatus::Pending {
-            return Err(IntakeError::Unauthorized(format!(
-                "cannot release quarantine in status {}",
-                record.review_status.as_str()
-            )));
-        }
-        if let Some(rel) = &record.content_relative_path {
-            let src = self.root.join(rel);
-            let dest_name = format!("{quarantine_id}.bin");
-            let dest = self.root.join("accepted-after-review").join(&dest_name);
-            if src.exists() && !dest.exists() {
-                fs::rename(&src, &dest).map_err(|err| {
-                    IntakeError::Persistence(format!("quarantine release move: {err}"))
-                })?;
-                record.content_relative_path = Some(format!("accepted-after-review/{dest_name}"));
-            }
-        }
-        record.review_status = ReviewStatus::AcceptedAfterReview;
-        record.metadata.insert(
-            "release_justification".into(),
-            Value::String(justification.to_string()),
-        );
-        record
-            .metadata
-            .insert("released_by".into(), Value::String(actor_id.to_string()));
-        self.write_record(&record)?;
-        let audit_id = uuid::Uuid::now_v7().to_string();
-        self.append_audit(
-            &audit_id,
-            "released",
+        self.review(
             quarantine_id,
             actor_id,
             justification,
-        )?;
-        let _ = crate::custody::record_standalone_custody(
-            &self.root,
-            "released",
-            &record.intake_request_id,
-            actor_id,
-            justification,
-            Some(&record.original_source_reference),
-            Some(&format!("quarantine://{quarantine_id}")),
-            {
-                let mut m = Map::new();
-                m.insert(
-                    "quarantine_id".into(),
-                    Value::String(quarantine_id.to_string()),
-                );
-                m
-            },
-        )?;
-        record.audit_event_id = audit_id;
-        Ok(record)
+            ReviewStatus::AcceptedAfterReview,
+        )
     }
 
-    /// Reject quarantined content; retain audit.
+    /// Reject quarantined content; content and audit are retained.
     ///
     /// # Errors
-    /// Returns persistence errors.
+    /// Fails without actor and justification, and for records not pending.
     pub fn reject(
         &self,
         quarantine_id: &str,
         actor_id: &str,
         justification: &str,
     ) -> Result<QuarantineRecord, IntakeError> {
+        self.review(
+            quarantine_id,
+            actor_id,
+            justification,
+            ReviewStatus::Rejected,
+        )
+    }
+
+    fn review(
+        &self,
+        quarantine_id: &str,
+        actor_id: &str,
+        justification: &str,
+        decision: ReviewStatus,
+    ) -> Result<QuarantineRecord, IntakeError> {
+        if actor_id.trim().is_empty() || justification.trim().is_empty() {
+            return Err(IntakeError::Unauthorized(
+                "quarantine review requires an actor and a justification".into(),
+            ));
+        }
         let mut record = self.load_record(quarantine_id)?;
-        if record.review_status == ReviewStatus::Rejected {
+        if record.review_status == decision {
             return Ok(record);
         }
-        if let Some(rel) = &record.content_relative_path {
-            let src = self.root.join(rel);
-            let dest_name = format!("{quarantine_id}.bin");
-            let dest = self.root.join("rejected").join(&dest_name);
-            if src.exists() && !dest.exists() {
-                fs::rename(&src, &dest).map_err(|err| {
-                    IntakeError::Persistence(format!("quarantine reject move: {err}"))
-                })?;
-                record.content_relative_path = Some(format!("rejected/{dest_name}"));
-            }
+        if record.review_status != ReviewStatus::Pending {
+            return Err(IntakeError::Unauthorized(format!(
+                "quarantine already reviewed: {}",
+                record.review_status.as_str()
+            )));
         }
-        record.review_status = ReviewStatus::Rejected;
-        record.metadata.insert(
-            "reject_justification".into(),
-            Value::String(justification.to_string()),
+        let (folder, action, event, keys) = if decision == ReviewStatus::AcceptedAfterReview {
+            self.verify_content(&record)?;
+            (
+                "accepted-after-review",
+                "released",
+                ChainEventType::Released,
+                ("release_justification", "released_by"),
+            )
+        } else {
+            (
+                "rejected",
+                "rejected",
+                ChainEventType::Rejected,
+                ("reject_justification", "rejected_by"),
+            )
+        };
+        // Opened first: a broken chain must stop the review before content moves.
+        let mut custody = IntakeCustodyLog::open(&self.root, &record.intake_request_id)?;
+
+        let name = format!("{quarantine_id}.bin");
+        let pending = self.root.join("pending").join(&name);
+        let reviewed = self.root.join(folder).join(&name);
+        let has_content = record.content_relative_path.is_some();
+        if has_content {
+            if reviewed.exists() {
+                return Err(IntakeError::Persistence(
+                    "reviewed quarantine object already exists (no overwrite)".into(),
+                ));
+            }
+            fs::rename(&pending, &reviewed)
+                .map_err(|err| IntakeError::Persistence(format!("quarantine move: {err}")))?;
+            record.content_relative_path = Some(format!("{folder}/{name}"));
+        }
+        let recorded = custody.record(
+            event,
+            (ActorType::Human, actor_id),
+            justification,
+            Some(&record.original_source_reference),
+            Some(&format!("quarantine://{quarantine_id}")),
+            Map::from_iter([("quarantine_id".to_string(), json!(quarantine_id))]),
         );
+        if let Err(error) = recorded {
+            if has_content {
+                fs::rename(&reviewed, &pending).map_err(|undo| {
+                    IntakeError::Persistence(format!("{error}; content not moved back: {undo}"))
+                })?;
+            }
+            return Err(error);
+        }
+
+        record.review_status = decision;
+        record.audit_event_id = uuid::Uuid::now_v7().to_string();
+        record.metadata.insert(keys.0.into(), json!(justification));
+        record.metadata.insert(keys.1.into(), json!(actor_id));
         self.write_record(&record)?;
-        let audit_id = uuid::Uuid::now_v7().to_string();
         self.append_audit(
-            &audit_id,
-            "rejected",
+            &record.audit_event_id,
+            action,
             quarantine_id,
             actor_id,
             justification,
         )?;
-        let _ = crate::custody::record_standalone_custody(
-            &self.root,
-            "rejected",
-            &record.intake_request_id,
-            actor_id,
-            justification,
-            Some(&record.original_source_reference),
-            Some(&format!("quarantine://{quarantine_id}")),
-            {
-                let mut m = Map::new();
-                m.insert(
-                    "quarantine_id".into(),
-                    Value::String(quarantine_id.to_string()),
-                );
-                m
-            },
-        )?;
-        record.audit_event_id = audit_id;
         Ok(record)
+    }
+
+    /// Confirm pending content still matches the digest recorded at intake.
+    fn verify_content(&self, record: &QuarantineRecord) -> Result<(), IntakeError> {
+        let (Some(_), Some(declared)) = (&record.content_relative_path, &record.sha256) else {
+            return Ok(());
+        };
+        let path = self
+            .root
+            .join("pending")
+            .join(format!("{}.bin", record.quarantine_id));
+        let (computed, _) = sha256_file(&path, u64::MAX).map_err(IntakeError::Persistence)?;
+        if &computed != declared {
+            return Err(IntakeError::HashMismatch {
+                declared: declared.clone(),
+                computed,
+            });
+        }
+        Ok(())
     }
 
     /// Load a quarantine record by id.
@@ -326,6 +332,7 @@ impl QuarantineStore {
     /// # Errors
     /// Returns persistence errors.
     pub fn load_record(&self, quarantine_id: &str) -> Result<QuarantineRecord, IntakeError> {
+        require_uuid(quarantine_id, "quarantine_id")?;
         let path = self
             .root
             .join("manifests")
@@ -350,12 +357,15 @@ impl QuarantineStore {
                 entry.map_err(|err| IntakeError::Persistence(format!("quarantine list: {err}")))?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            if let Some(id) = name.strip_suffix(".json") {
-                if let Ok(rec) = self.load_record(id) {
-                    if rec.review_status == ReviewStatus::Pending {
-                        ids.push(id.to_string());
-                    }
-                }
+            let Some(id) = name.strip_suffix(".json") else {
+                continue;
+            };
+            // Intake manifests share this folder as `<intake_request_id>.intake.json`.
+            if id.ends_with(".intake") {
+                continue;
+            }
+            if self.load_record(id)?.review_status == ReviewStatus::Pending {
+                ids.push(id.to_string());
             }
         }
         ids.sort();
