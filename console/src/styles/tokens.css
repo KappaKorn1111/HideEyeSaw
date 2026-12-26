@@ -1,0 +1,120 @@
+/**
+ * HideEyeSaw console design tokens.
+ * Terminal-inspired dark theme with Fortress-safe status accents.
+ * Color is never the only status signal — tokens pair with labels/icons.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Neutral surfaces */
+  --hes-bg-base: #0b0f12;
+  --hes-bg-elevated: #12181e;
+  --hes-bg-panel: #161d24;
+  --hes-bg-panel-hover: #1c2530;
+  --hes-bg-muted: #1a222b;
+  --hes-bg-skeleton: #24303c;
+
+  /* Borders */
+  --hes-border: #2a3644;
+  --hes-border-strong: #3d4d5f;
+  --hes-border-focus: #5ee7ff;
+
+  /* Text */
+  --hes-text: #e8eef4;
+  --hes-text-muted: #9aabbc;
+  --hes-text-subtle: #6f8194;
+  --hes-text-inverse: #0b0f12;
+
+  /* Accents (status — always paired with text labels) */
+  --hes-accent-info: #5ee7ff;
+  --hes-accent-info-bg: rgba(94, 231, 255, 0.12);
+  --hes-accent-info-border: #3aa8bb;
+  --hes-accent-warn: #f0b429;
+  --hes-accent-warn-bg: rgba(240, 180, 41, 0.14);
+  --hes-accent-warn-border: #b8860b;
+  --hes-accent-danger: #ff6b6b;
+  --hes-accent-danger-bg: rgba(255, 107, 107, 0.14);
+  --hes-accent-danger-border: #c94a4a;
+  --hes-accent-neutral: #9aabbc;
+  --hes-accent-neutral-bg: rgba(154, 171, 188, 0.12);
+  --hes-accent-neutral-border: #6f8194;
+  --hes-accent-success: #5ee7ff; /* trusted/healthy uses cyan, not green-only */
+
+  /* Typography */
+  --hes-font-sans: "IBM Plex Sans", "Source Sans 3", "Segoe UI", sans-serif;
+  --hes-font-mono: "IBM Plex Mono", "SFMono-Regular", ui-monospace, monospace;
+  --hes-font-size-xs: 0.75rem;
+  --hes-font-size-sm: 0.875rem;
+  --hes-font-size-md: 1rem;
+  --hes-font-size-lg: 1.125rem;
+  --hes-font-size-xl: 1.375rem;
+  --hes-font-size-2xl: 1.75rem;
+  --hes-line-height-tight: 1.25;
+  --hes-line-height-normal: 1.5;
+  --hes-letter-spacing-wide: 0.08em;
+
+  /* Spacing */
+  --hes-space-1: 0.25rem;
+  --hes-space-2: 0.5rem;
+  --hes-space-3: 0.75rem;
+  --hes-space-4: 1rem;
+  --hes-space-5: 1.25rem;
+  --hes-space-6: 1.5rem;
+  --hes-space-8: 2rem;
+  --hes-space-10: 2.5rem;
+  --hes-space-12: 3rem;
+
+  /* Borders / radius */
+  --hes-radius-sm: 2px;
+  --hes-radius-md: 4px;
+  --hes-radius-lg: 6px;
+  --hes-border-width: 1px;
+
+  /* Shadows */
+  --hes-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --hes-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  /* Focus rings — always visible */
+  --hes-focus-ring: 0 0 0 2px var(--hes-bg-base), 0 0 0 4px var(--hes-border-focus);
+  --hes-focus-ring-inset: inset 0 0 0 2px var(--hes-border-focus);
+
+  /* Breakpoints (documented; media queries use literals) */
+  --hes-bp-mobile: 640px;
+  --hes-bp-tablet: 900px;
+  --hes-bp-desktop: 1200px;
+
+  /* Motion */
+  --hes-motion-fast: 120ms;
+  --hes-motion-normal: 200ms;
+  --hes-motion-easing: ease-out;
+
+  /* Layout */
+  --hes-nav-width: 14.5rem;
+  --hes-header-height: 3.5rem;
+  --hes-status-height: 2.25rem;
+  --hes-touch-min: 44px;
+
+  font-family: var(--hes-font-sans);
+  font-size: var(--hes-font-size-md);
+  line-height: var(--hes-line-height-normal);
+  color: var(--hes-text);
+  background-color: var(--hes-bg-base);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hes-motion-fast: 0ms;
+    --hes-motion-normal: 0ms;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root {
+    --hes-border: #7a8b9c;
+    --hes-border-strong: #c5d2de;
+    --hes-text-muted: #c5d2de;
+    --hes-bg-panel: #000000;
+    --hes-bg-elevated: #000000;
+  }
+}

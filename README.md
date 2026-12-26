@@ -73,7 +73,7 @@ make virtual-check virtual-boot-test virtual-update-test virtual-rollback-test
 ## Repository Structure
 
 ```text
-core/                 Rust defensive core crates (includes core/domain)
+core/                 Rust defensive core crates (includes core/domain + core/vault)
 console/              TypeScript operator console + domain validators
 firmware/             Target/boot/update metadata + build metadata
 virtual-hardware/     Device defs, QEMU/Renode descriptors, scenarios
@@ -92,6 +92,8 @@ docs/                 Charter, domain model, security, ADRs, operations
 - Domain model: `docs/domain/domain-model.md`
 - Schema versioning: `docs/domain/schema-versioning.md`
 - Evidence immutability: `docs/domain/evidence-immutability.md`
+- Console shell: `docs/console/console-shell.md`
+- Console accessibility: `docs/console/accessibility.md`
 - Decision log: `docs/architecture/decision-log.md`
 - Risk/dependency register: `docs/architecture/risk-and-dependency-register.md`
 - Architecture: `ARCHITECTURE.md`

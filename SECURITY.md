@@ -21,9 +21,11 @@ HideEyeSaw handles potentially malicious samples, forensic evidence, firmware im
 ## Evidence-Protection Rules
 
 - Hash on intake; seal evidence with integrity digests.
+- Store authorized content in the local HideEyeSaw evidence vault (`core/vault`) with content-addressed SHA-256 blobs, append-only chain of custody, and required encryption at rest in production.
 - Record access audit events for metadata view, content read, export, and verify.
 - Prefer local-first storage; no cloud upload by default.
-- Preserve provenance; reject missing provenance via Fortress.
+- Preserve provenance; reject missing integrity metadata via Fortress (never guess).
+- Never store plaintext keys beside the vault, in logs, fixtures, or metadata.
 
 ## Sandbox Requirements
 
