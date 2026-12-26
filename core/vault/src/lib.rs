@@ -44,4 +44,4 @@ pub use encryption::{
 pub use error::VaultError;
 pub use provenance::{build_vault_provenance, redact_source_reference};
 pub use types::*;
-pub use vault::{command_result, IngestRequest, IngestResult, Vault};
+pub use vault::{authorization_database, command_result, IngestRequest, IngestResult, Vault};

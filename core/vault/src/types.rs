@@ -195,6 +195,8 @@ pub enum ActorType {
     System,
     /// Schema or storage migration.
     Migration,
+    /// AI agent.
+    AiAgent,
 }
 
 impl ActorType {
@@ -207,6 +209,7 @@ impl ActorType {
             Self::Job => "job",
             Self::System => "system",
             Self::Migration => "migration",
+            Self::AiAgent => "ai_agent",
         }
     }
 }

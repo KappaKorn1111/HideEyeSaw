@@ -8,10 +8,10 @@ use hideeyesaw_domain::{
     EntityId, Labels, Metadata, Policy, PolicyEffect, PolicyKind, PolicyLifecycle, SchemaVersion,
 };
 use hideeyesaw_policy::{
-    run_command, Action, ApprovalStore, AuthenticationContext, AuthorizationDecision,
-    AuthorizationEvaluator, AuthorizationRequest, DecisionEffect, DecisionLog, EnforcementPoint,
-    EnvironmentContext, IdentityStatus, InMemoryPolicyStore, PolicyCommand, PolicyRuntime,
-    PolicyStore, ReasonCode, ResourceAttributes, ResourceType, Subject, SubjectType,
+    Action, ApprovalStore, AuthenticationContext, AuthorizationDecision, AuthorizationEvaluator,
+    AuthorizationRequest, DecisionEffect, DecisionLog, EnforcementPoint, EnvironmentContext,
+    IdentityStatus, InMemoryPolicyStore, PolicyStore, ReasonCode, ResourceAttributes, ResourceType,
+    Subject, SubjectType,
 };
 use serde_json::{json, Map};
 use std::sync::{Arc, Barrier};
@@ -257,13 +257,4 @@ fn a_fresh_request_cannot_be_replayed() {
     let decision = engine.eval(&replay);
     assert_eq!(decision.effect, DecisionEffect::Deny);
     assert_eq!(decision.reason_code, ReasonCode::ReplayDetected);
-}
-
-#[test]
-fn put_policy_command_cannot_install_an_active_policy() {
-    let runtime = PolicyRuntime::new();
-    let policy = active_policy("evidence.*", PolicyEffect::Allow);
-    let result = run_command(&runtime, PolicyCommand::PutPolicy { policy });
-    assert!(!result.ok);
-    assert!(runtime.policies.list_all().unwrap().is_empty());
 }

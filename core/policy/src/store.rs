@@ -2,29 +2,54 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{Policy, PolicyLifecycle};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::database::{self, store_error};
 use crate::error::AuthError;
 
 /// Policy persistence for the authorization engine.
 pub trait PolicyStore: Send + Sync {
-    /// Upsert a policy version.
+    /// Append a policy revision, which becomes the current one. Earlier
+    /// revisions are kept.
     ///
     /// # Errors
     /// Returns store errors.
     fn put(&self, policy: Policy) -> Result<(), AuthError>;
 
-    /// Get a policy by id.
+    /// Add a policy whose id must not be in use.
+    ///
+    /// # Errors
+    /// Returns when the id exists.
+    fn create(&self, policy: Policy) -> Result<(), AuthError>;
+
+    /// Change the current revision without interleaving with other writers.
+    /// Nothing is stored when `apply` fails.
+    ///
+    /// # Errors
+    /// Returns when missing, or the error from `apply`.
+    fn update(
+        &self,
+        policy_id: &str,
+        apply: &mut dyn FnMut(&mut Policy) -> Result<(), AuthError>,
+    ) -> Result<Policy, AuthError>;
+
+    /// Every stored revision of a policy, oldest first.
+    ///
+    /// # Errors
+    /// Returns when missing.
+    fn history(&self, policy_id: &str) -> Result<Vec<Policy>, AuthError>;
+
+    /// Get the current revision by id.
     ///
     /// # Errors
     /// Returns when missing.
     fn get(&self, policy_id: &str) -> Result<Policy, AuthError>;
 
-    /// List all stored policies (any lifecycle).
+    /// List the current revision of every policy (any lifecycle).
     ///
     /// # Errors
     /// Returns store errors.
@@ -65,10 +90,18 @@ pub fn is_applicable(policy: &Policy, now: DateTime<Utc>) -> bool {
     true
 }
 
+fn missing(policy_id: &str) -> AuthError {
+    AuthError::Store(format!("policy not found: {policy_id}"))
+}
+
+fn id_in_use() -> AuthError {
+    AuthError::Administration("policy id already exists".into())
+}
+
 /// In-memory policy store.
 #[derive(Debug, Default, Clone)]
 pub struct InMemoryPolicyStore {
-    inner: Arc<Mutex<HashMap<String, Policy>>>,
+    revisions: Arc<Mutex<HashMap<String, Vec<Policy>>>>,
 }
 
 impl InMemoryPolicyStore {
@@ -77,39 +110,72 @@ impl InMemoryPolicyStore {
     pub fn new() -> Self {
         Self::default()
     }
+
+    fn lock(&self) -> Result<MutexGuard<'_, HashMap<String, Vec<Policy>>>, AuthError> {
+        self.revisions
+            .lock()
+            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))
+    }
 }
 
 impl PolicyStore for InMemoryPolicyStore {
     fn put(&self, policy: Policy) -> Result<(), AuthError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        guard.insert(policy.id.to_string(), policy);
+        self.lock()?
+            .entry(policy.id.to_string())
+            .or_default()
+            .push(policy);
         Ok(())
     }
 
-    fn get(&self, policy_id: &str) -> Result<Policy, AuthError> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        guard
+    fn create(&self, policy: Policy) -> Result<(), AuthError> {
+        let mut guard = self.lock()?;
+        if guard.contains_key(&policy.id.to_string()) {
+            return Err(id_in_use());
+        }
+        guard.insert(policy.id.to_string(), vec![policy]);
+        Ok(())
+    }
+
+    fn update(
+        &self,
+        policy_id: &str,
+        apply: &mut dyn FnMut(&mut Policy) -> Result<(), AuthError>,
+    ) -> Result<Policy, AuthError> {
+        let mut guard = self.lock()?;
+        let revisions = guard.get_mut(policy_id).ok_or_else(|| missing(policy_id))?;
+        let mut policy = revisions
+            .last()
+            .cloned()
+            .ok_or_else(|| missing(policy_id))?;
+        apply(&mut policy)?;
+        revisions.push(policy.clone());
+        Ok(policy)
+    }
+
+    fn history(&self, policy_id: &str) -> Result<Vec<Policy>, AuthError> {
+        self.lock()?
             .get(policy_id)
             .cloned()
-            .ok_or_else(|| AuthError::Store(format!("policy not found: {policy_id}")))
+            .ok_or_else(|| missing(policy_id))
+    }
+
+    fn get(&self, policy_id: &str) -> Result<Policy, AuthError> {
+        self.lock()?
+            .get(policy_id)
+            .and_then(|revisions| revisions.last().cloned())
+            .ok_or_else(|| missing(policy_id))
     }
 
     fn list_all(&self) -> Result<Vec<Policy>, AuthError> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        Ok(guard.values().cloned().collect())
+        Ok(self
+            .lock()?
+            .values()
+            .filter_map(|revisions| revisions.last().cloned())
+            .collect())
     }
 }
 
-/// SQLite-backed policy store.
+/// SQLite-backed policy store with append-only revisions.
 pub struct SqlitePolicyStore {
     conn: Mutex<Connection>,
 }
@@ -120,80 +186,131 @@ impl SqlitePolicyStore {
     /// # Errors
     /// Returns persistence errors.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AuthError> {
-        let conn =
-            Connection::open(path.as_ref()).map_err(|err| AuthError::Store(err.to_string()))?;
+        let conn = database::open(path.as_ref())?;
         conn.execute_batch(
             r"
-            CREATE TABLE IF NOT EXISTS policies (
-                id TEXT PRIMARY KEY NOT NULL,
-                version TEXT NOT NULL,
-                lifecycle_state TEXT NOT NULL,
+            CREATE TABLE IF NOT EXISTS policy_revisions (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                policy_id TEXT NOT NULL,
                 payload TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS policy_revisions_by_policy
+            ON policy_revisions (policy_id, seq);
+            CREATE TRIGGER IF NOT EXISTS policy_revisions_no_update
+            BEFORE UPDATE ON policy_revisions
+            BEGIN
+                SELECT RAISE(ABORT, 'policy revisions are append-only');
+            END;
+            CREATE TRIGGER IF NOT EXISTS policy_revisions_no_delete
+            BEFORE DELETE ON policy_revisions
+            BEGIN
+                SELECT RAISE(ABORT, 'policy revisions are append-only');
+            END;
             ",
         )
-        .map_err(|err| AuthError::Store(err.to_string()))?;
+        .map_err(store_error)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Connection>, AuthError> {
+        self.conn
+            .lock()
+            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))
     }
 }
 
 impl PolicyStore for SqlitePolicyStore {
     fn put(&self, policy: Policy) -> Result<(), AuthError> {
-        let payload = serde_json::to_string(&policy)
-            .map_err(|err| AuthError::Serialization(err.to_string()))?;
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        conn.execute(
-            "INSERT INTO policies (id, version, lifecycle_state, payload) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(id) DO UPDATE SET version=excluded.version, lifecycle_state=excluded.lifecycle_state, payload=excluded.payload",
-            params![
-                policy.id.to_string(),
-                policy.version,
-                policy.lifecycle_state.as_str(),
-                payload
-            ],
-        )
-        .map_err(|err| AuthError::Store(err.to_string()))?;
-        Ok(())
+        append(&*self.lock()?, &policy)
+    }
+
+    fn create(&self, policy: Policy) -> Result<(), AuthError> {
+        let mut conn = self.lock()?;
+        let tx = database::write_tx(&mut conn)?;
+        if current(&tx, &policy.id.to_string())?.is_some() {
+            return Err(id_in_use());
+        }
+        append(&tx, &policy)?;
+        tx.commit().map_err(store_error)
+    }
+
+    fn update(
+        &self,
+        policy_id: &str,
+        apply: &mut dyn FnMut(&mut Policy) -> Result<(), AuthError>,
+    ) -> Result<Policy, AuthError> {
+        let mut conn = self.lock()?;
+        let tx = database::write_tx(&mut conn)?;
+        let mut policy = current(&tx, policy_id)?.ok_or_else(|| missing(policy_id))?;
+        apply(&mut policy)?;
+        append(&tx, &policy)?;
+        tx.commit().map_err(store_error)?;
+        Ok(policy)
+    }
+
+    fn history(&self, policy_id: &str) -> Result<Vec<Policy>, AuthError> {
+        let revisions = load(
+            &*self.lock()?,
+            "SELECT payload FROM policy_revisions WHERE policy_id = ?1 ORDER BY seq",
+            &[&policy_id],
+        )?;
+        if revisions.is_empty() {
+            return Err(missing(policy_id));
+        }
+        Ok(revisions)
     }
 
     fn get(&self, policy_id: &str) -> Result<Policy, AuthError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        let payload: String = conn
-            .query_row(
-                "SELECT payload FROM policies WHERE id = ?1",
-                params![policy_id],
-                |row| row.get(0),
-            )
-            .map_err(|_| AuthError::Store(format!("policy not found: {policy_id}")))?;
-        serde_json::from_str(&payload).map_err(|err| AuthError::Serialization(err.to_string()))
+        current(&*self.lock()?, policy_id)?.ok_or_else(|| missing(policy_id))
     }
 
     fn list_all(&self) -> Result<Vec<Policy>, AuthError> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|_| AuthError::Store("policy store lock poisoned".into()))?;
-        let mut stmt = conn
-            .prepare("SELECT payload FROM policies")
-            .map_err(|err| AuthError::Store(err.to_string()))?;
-        let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
-            .map_err(|err| AuthError::Store(err.to_string()))?;
-        let mut out = Vec::new();
-        for row in rows {
-            let payload = row.map_err(|err| AuthError::Store(err.to_string()))?;
-            let policy: Policy = serde_json::from_str(&payload)
-                .map_err(|err| AuthError::Serialization(err.to_string()))?;
-            out.push(policy);
-        }
-        Ok(out)
+        load(
+            &*self.lock()?,
+            "SELECT payload FROM policy_revisions WHERE seq IN
+             (SELECT MAX(seq) FROM policy_revisions GROUP BY policy_id)",
+            &[],
+        )
     }
+}
+
+fn append(conn: &Connection, policy: &Policy) -> Result<(), AuthError> {
+    let payload =
+        serde_json::to_string(policy).map_err(|err| AuthError::Serialization(err.to_string()))?;
+    conn.execute(
+        "INSERT INTO policy_revisions (policy_id, payload) VALUES (?1, ?2)",
+        params![policy.id.to_string(), payload],
+    )
+    .map_err(store_error)?;
+    Ok(())
+}
+
+fn current(conn: &Connection, policy_id: &str) -> Result<Option<Policy>, AuthError> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM policy_revisions WHERE policy_id = ?1 ORDER BY seq DESC LIMIT 1",
+            params![policy_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?;
+    payload.map(|text| decode(&text)).transpose()
+}
+
+fn load(
+    conn: &Connection,
+    sql: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<Policy>, AuthError> {
+    let mut stmt = conn.prepare(sql).map_err(store_error)?;
+    let rows = stmt
+        .query_map(args, |row| row.get::<_, String>(0))
+        .map_err(store_error)?;
+    rows.map(|row| decode(&row.map_err(store_error)?)).collect()
+}
+
+fn decode(payload: &str) -> Result<Policy, AuthError> {
+    serde_json::from_str(payload).map_err(|err| AuthError::Serialization(err.to_string()))
 }

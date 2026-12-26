@@ -19,14 +19,16 @@ use crate::types::{
     IntegrityVerificationResult, TimestampQuality, ValueOrigin, VaultInspection, VaultLifecycle,
     VaultProvenance,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{
     Artifact, ArtifactKind, ArtifactLifecycle, ArtifactSourceType, AuditEvent, AuditLog,
-    AuditOutcome, EntityId, Evidence, Metadata, Sha256Hex, ARTIFACT_TYPE, SCHEMA_VERSION,
+    AuditOutcome, EntityId, Evidence, EvidenceLifecycle, Metadata, Sha256Hex, ARTIFACT_TYPE,
+    SCHEMA_VERSION,
 };
 use hideeyesaw_policy::{
-    authorize_evidence_ingest, evaluate_fortress, AuthorizationServices, EnforcementPoint,
-    FortressContext,
+    content_scope, evaluate_fortress, require_allow, Action, AuthorizationServices, Caller,
+    DecisionEffect, EnforcementPoint, FortressContext, ReasonCode, ResourceAttributes,
+    ResourceType, Subject, SubjectType,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -71,7 +73,8 @@ pub struct IngestRequest {
     pub collection_method: String,
     /// Collected by.
     pub collected_by: String,
-    /// Authorization scope.
+    /// Case the artifact belongs to, as `case:<id>` or `<id>`. The caller must
+    /// be a member.
     pub authorization_scope: String,
     /// Acquisition tool.
     pub acquisition_tool: String,
@@ -79,10 +82,9 @@ pub struct IngestRequest {
     pub acquisition_tool_version: String,
     /// Host reference.
     pub acquisition_host_reference: String,
-    /// Actor performing ingest.
-    pub actor_id: String,
-    /// Actor type.
-    pub actor_type: ActorType,
+    /// Who is ingesting, and any approval they hold.
+    #[serde(flatten)]
+    pub caller: Caller,
     /// Optional notes.
     pub notes: Option<String>,
     /// Optional labels.
@@ -121,6 +123,9 @@ pub struct Vault {
 impl Vault {
     /// Initialize a new vault at `root` with encryption configuration.
     ///
+    /// Nobody can use the vault until its authorization database is
+    /// bootstrapped through [`Self::authorization`].
+    ///
     /// # Errors
     /// Returns validation, encryption, or persistence errors.
     pub fn initialize_vault(
@@ -140,10 +145,11 @@ impl Vault {
         blobs.initialize()?;
         let db_path = root.join("metadata").join("vault.db");
         let meta = MetadataStore::open(&db_path)?;
+        if meta.get_encryption_config()?.is_some() {
+            return Err(VaultError::Conflict("vault is already initialized".into()));
+        }
         meta.set_encryption_config(&encryption)?;
-        let auth = AuthorizationServices::new();
-        auth.install_baseline_lab_policies("vault-init")
-            .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
+        let auth = open_authorization(&root)?;
         let vault = Self {
             root,
             blobs,
@@ -184,9 +190,7 @@ impl Vault {
         if encryption_required(&encryption) {
             let _ = keys.obtain_key()?;
         }
-        let auth = AuthorizationServices::new();
-        auth.install_baseline_lab_policies("vault-open")
-            .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
+        let auth = open_authorization(&root)?;
         Ok(Self {
             root,
             blobs,
@@ -203,7 +207,17 @@ impl Vault {
     ///
     /// # Errors
     /// Returns downgrade or validation errors.
-    pub fn configure_encryption(&mut self, next: EncryptionConfig) -> Result<(), VaultError> {
+    pub fn configure_encryption(
+        &mut self,
+        next: EncryptionConfig,
+        caller: impl Into<Caller>,
+    ) -> Result<(), VaultError> {
+        let caller = caller.into();
+        self.authorize_vault(
+            &caller,
+            Action::VaultConfigure,
+            &[content_scope(&json!(next))?],
+        )?;
         next.validate()?;
         next.prevent_downgrade(&self.encryption)?;
         if encryption_required(&next) {
@@ -213,7 +227,7 @@ impl Vault {
         self.encryption = next;
         self.audit_allowed(
             "vault.configure_encryption",
-            "operator",
+            &caller.actor_id,
             Some("encryption configuration updated"),
         )?;
         Ok(())
@@ -223,7 +237,12 @@ impl Vault {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn inspect_vault(&self) -> Result<VaultInspection, VaultError> {
+    pub fn inspect_vault(&self, caller: impl Into<Caller>) -> Result<VaultInspection, VaultError> {
+        self.authorize_vault(&caller.into(), Action::VaultInspect, &[])?;
+        self.inspection()
+    }
+
+    fn inspection(&self) -> Result<VaultInspection, VaultError> {
         Ok(VaultInspection {
             vault_root: self.root.display().to_string(),
             initialized: true,
@@ -246,8 +265,9 @@ impl Vault {
         request: &IngestRequest,
         content: &[u8],
     ) -> Result<IngestResult, VaultError> {
+        let actor = self.authorize_ingest(request)?;
         self.reject_missing_integrity(request, content.len() as u64)?;
-        self.enforce_policy(request)?;
+        self.enforce_fortress(request)?;
 
         let imported_at = Utc::now();
         let provenance = build_vault_provenance(
@@ -274,12 +294,12 @@ impl Vault {
             None,
             Some(request.sha256.as_str()),
             Some(request.size_bytes),
-            &json!({"filename": request.filename, "actor_id": request.actor_id}),
+            &json!({"filename": request.filename, "actor_id": actor.subject_id}),
         )?;
 
         // Lifecycle: received → hashing → validating
         let mut lifecycle = VaultLifecycle::Received;
-        self.transition_note(None, lifecycle, VaultLifecycle::Hashing, &request.actor_id)?;
+        self.transition_note(None, lifecycle, VaultLifecycle::Hashing, &actor.subject_id)?;
         lifecycle = VaultLifecycle::Hashing;
 
         // Prepare content (encrypt when required) before hashing for storage identity.
@@ -289,7 +309,7 @@ impl Vault {
         if measured_size != request.size_bytes {
             self.fail_incomplete(
                 incomplete_id,
-                &request.actor_id,
+                &actor.subject_id,
                 "size mismatch",
                 ChainEventType::IntegrityCheckFailed,
             )?;
@@ -301,7 +321,7 @@ impl Vault {
         if plaintext_digest != request.sha256 {
             self.fail_incomplete(
                 incomplete_id,
-                &request.actor_id,
+                &actor.subject_id,
                 "hash mismatch",
                 ChainEventType::IntegrityCheckFailed,
             )?;
@@ -314,7 +334,7 @@ impl Vault {
             None,
             lifecycle,
             VaultLifecycle::Validating,
-            &request.actor_id,
+            &actor.subject_id,
         )?;
         lifecycle = VaultLifecycle::Validating;
 
@@ -325,7 +345,7 @@ impl Vault {
         {
             self.fail_incomplete(
                 incomplete_id,
-                &request.actor_id,
+                &actor.subject_id,
                 "hash/size conflict",
                 ChainEventType::IntegrityCheckFailed,
             )?;
@@ -341,6 +361,7 @@ impl Vault {
             .find_canonical_by_digest(&plaintext_digest, measured_size)?
         {
             return self.finish_duplicate_ingest(
+                &actor,
                 request,
                 provenance,
                 canonical,
@@ -354,7 +375,7 @@ impl Vault {
         if measured_size > self.max_bytes {
             self.fail_incomplete(
                 incomplete_id,
-                &request.actor_id,
+                &actor.subject_id,
                 "resource limit",
                 ChainEventType::IntegrityCheckFailed,
             )?;
@@ -426,6 +447,7 @@ impl Vault {
             .find_canonical_by_digest(&plaintext_digest, measured_size)?
         {
             return self.finish_duplicate_ingest(
+                &actor,
                 request,
                 provenance,
                 canonical,
@@ -457,6 +479,7 @@ impl Vault {
                         )
                     })?;
                 return self.finish_duplicate_ingest(
+                    &actor,
                     request,
                     provenance,
                     canonical,
@@ -481,8 +504,8 @@ impl Vault {
             ChainEventType::Imported,
             Some(artifact_id),
             None,
-            request.actor_type,
-            &request.actor_id,
+            actor_type(&actor),
+            &actor.subject_id,
             now,
             "artifact imported into vault",
             Some(provenance.source_reference.clone()),
@@ -529,7 +552,7 @@ impl Vault {
             artifact_id,
             lifecycle,
             VaultLifecycle::Stored,
-            &request.actor_id,
+            &actor.subject_id,
             Some("ingest complete"),
             now,
         )?;
@@ -537,7 +560,7 @@ impl Vault {
             .resolve_incomplete_ingest(incomplete_id, "completed")?;
         self.audit_allowed(
             "vault.ingest_artifact",
-            &request.actor_id,
+            &actor.subject_id,
             Some("ingest completed"),
         )?;
 
@@ -553,6 +576,7 @@ impl Vault {
 
     fn finish_duplicate_ingest(
         &mut self,
+        actor: &Subject,
         request: &IngestRequest,
         provenance: VaultProvenance,
         canonical: Artifact,
@@ -560,6 +584,9 @@ impl Vault {
         size: u64,
         incomplete_id: EntityId,
     ) -> Result<IngestResult, VaultError> {
+        // An artifact of another case is not named to this caller.
+        let canonical_case = self.meta.get_provenance(canonical.id)?.authorization_scope;
+        let same_case = case_of(&canonical_case) == case_of(&request.authorization_scope);
         let now = Utc::now();
         let artifact_id = EntityId::new_v7();
         let artifact = Artifact {
@@ -599,8 +626,8 @@ impl Vault {
             ChainEventType::Imported,
             Some(artifact_id),
             None,
-            request.actor_type,
-            &request.actor_id,
+            actor_type(actor),
+            &actor.subject_id,
             now,
             "duplicate import attempt",
             Some(provenance.source_reference.clone()),
@@ -617,7 +644,11 @@ impl Vault {
             ActorType::System,
             "vault",
             now,
-            format!("exact duplicate of {}", canonical.id),
+            if same_case {
+                format!("exact duplicate of {}", canonical.id)
+            } else {
+                "exact duplicate of an artifact in another case".to_string()
+            },
             None,
             None,
             Some(event.event_hash),
@@ -643,7 +674,7 @@ impl Vault {
             .resolve_incomplete_ingest(incomplete_id, "completed_duplicate")?;
         self.audit_allowed(
             "vault.ingest_artifact.duplicate",
-            &request.actor_id,
+            &actor.subject_id,
             Some("exact duplicate recorded"),
         )?;
 
@@ -651,7 +682,7 @@ impl Vault {
             artifact: self.meta.get_artifact(artifact_id)?,
             vault_lifecycle: VaultLifecycle::Duplicate,
             duplicate_state: DuplicateState::ExactDuplicate,
-            canonical_artifact_id: Some(canonical.id),
+            canonical_artifact_id: same_case.then_some(canonical.id),
             content_stored: false,
         })
     }
@@ -743,8 +774,10 @@ impl Vault {
     pub fn verify_artifact(
         &mut self,
         artifact_id: EntityId,
-        actor_id: &str,
+        caller: impl Into<Caller>,
     ) -> Result<IntegrityVerificationResult, VaultError> {
+        let actor =
+            self.authorize_artifact(&caller.into(), Action::EvidenceVerify, artifact_id, &[])?;
         let artifact = self.meta.get_artifact(artifact_id)?;
         let lifecycle = self.meta.get_vault_lifecycle(artifact_id)?;
         if lifecycle.blocks_retrieval() {
@@ -772,7 +805,7 @@ impl Vault {
             expected_size_bytes: artifact.size_bytes,
             measured_size_bytes: Some(measured_size),
             verified_at: now,
-            verified_by: actor_id.to_string(),
+            verified_by: actor.subject_id.clone(),
             details: None,
         };
         self.meta.insert_integrity_result(&result)?;
@@ -782,8 +815,8 @@ impl Vault {
                 ChainEventType::IntegrityCheckPassed,
                 Some(artifact_id),
                 None,
-                ActorType::Human,
-                actor_id,
+                actor_type(&actor),
+                &actor.subject_id,
                 now,
                 "integrity verification passed",
                 None,
@@ -806,7 +839,7 @@ impl Vault {
                 artifact_id,
                 from,
                 VaultLifecycle::Verified,
-                actor_id,
+                &actor.subject_id,
                 Some("verified"),
                 now,
             )?;
@@ -815,8 +848,8 @@ impl Vault {
                 ChainEventType::IntegrityCheckFailed,
                 Some(artifact_id),
                 None,
-                ActorType::Human,
-                actor_id,
+                actor_type(&actor),
+                &actor.subject_id,
                 now,
                 "integrity verification failed",
                 None,
@@ -839,7 +872,7 @@ impl Vault {
                 artifact_id,
                 lifecycle,
                 VaultLifecycle::Quarantined,
-                actor_id,
+                &actor.subject_id,
                 Some("integrity mismatch"),
                 now,
             )?;
@@ -847,7 +880,7 @@ impl Vault {
                 "hash or size mismatch; artifact quarantined".into(),
             ));
         }
-        self.audit_allowed("vault.verify_artifact", actor_id, Some("verified"))?;
+        self.audit_allowed("vault.verify_artifact", &actor.subject_id, Some("verified"))?;
         Ok(result)
     }
 
@@ -871,27 +904,64 @@ impl Vault {
     pub fn retrieve_artifact(
         &mut self,
         artifact_id: EntityId,
-        actor_id: &str,
+        caller: impl Into<Caller>,
     ) -> Result<Vec<u8>, VaultError> {
-        let artifact = self.meta.get_artifact(artifact_id)?;
-        let lifecycle = self.meta.get_vault_lifecycle(artifact_id)?;
-        if lifecycle.blocks_retrieval() {
-            let prev = self.meta.latest_event_hash(artifact_id)?;
+        let caller = caller.into();
+        let decision = self.auth.decide(
+            &caller,
+            Action::EvidenceRead,
+            self.artifact_resource(&caller, Action::EvidenceRead, artifact_id)?,
+            &[],
+            Action::EvidenceRead.as_str(),
+            EnforcementPoint::Vault,
+        );
+        // Record the attempt in the chain only for someone who may otherwise
+        // read the artifact, so an outsider cannot write to it.
+        let blocked = self
+            .meta
+            .get_vault_lifecycle(artifact_id)?
+            .blocks_retrieval();
+        if blocked
+            && (decision.reason_code == ReasonCode::ResourceQuarantined
+                || decision.effect == DecisionEffect::Allow)
+        {
+            let actor = self.subject(&caller)?;
             let event = build_chain_event(
                 ChainEventType::RetrievalFailed,
                 Some(artifact_id),
                 None,
-                ActorType::Human,
-                actor_id,
+                actor_type(&actor),
+                &actor.subject_id,
                 Utc::now(),
                 "retrieval blocked for quarantined/rejected artifact",
                 None,
                 None,
-                prev,
+                self.meta.latest_event_hash(artifact_id)?,
                 Metadata::empty(),
                 None,
             )?;
             self.meta.append_chain_event(&event)?;
+            return Err(VaultError::IntegrityRejected(
+                "retrieval blocked until review".into(),
+            ));
+        }
+        require_allow(&decision)?;
+        let actor = self.subject(&caller)?;
+        self.read_content(artifact_id, &actor)
+    }
+
+    /// Read content for an actor who has already been authorized.
+    fn read_content(
+        &mut self,
+        artifact_id: EntityId,
+        actor: &Subject,
+    ) -> Result<Vec<u8>, VaultError> {
+        let artifact = self.meta.get_artifact(artifact_id)?;
+        if self
+            .meta
+            .get_vault_lifecycle(artifact_id)?
+            .blocks_retrieval()
+        {
             return Err(VaultError::IntegrityRejected(
                 "retrieval blocked until review".into(),
             ));
@@ -910,8 +980,8 @@ impl Vault {
             ChainEventType::Accessed,
             Some(artifact_id),
             None,
-            ActorType::Human,
-            actor_id,
+            actor_type(actor),
+            &actor.subject_id,
             Utc::now(),
             "artifact content retrieved",
             None,
@@ -921,7 +991,11 @@ impl Vault {
             None,
         )?;
         self.meta.append_chain_event(&event)?;
-        self.audit_allowed("vault.retrieve_artifact", actor_id, Some("accessed"))?;
+        self.audit_allowed(
+            "vault.retrieve_artifact",
+            &actor.subject_id,
+            Some("accessed"),
+        )?;
         Ok(plaintext)
     }
 
@@ -929,24 +1003,43 @@ impl Vault {
     ///
     /// # Errors
     /// Returns not-found errors.
-    pub fn retrieve_metadata(&self, artifact_id: EntityId) -> Result<Artifact, VaultError> {
+    pub fn retrieve_metadata(
+        &self,
+        artifact_id: EntityId,
+        caller: impl Into<Caller>,
+    ) -> Result<Artifact, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceInspect, artifact_id, &[])?;
         self.meta.get_artifact(artifact_id)
     }
 
-    /// List artifacts.
+    /// List the artifacts the caller may inspect.
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn list_artifacts(&self) -> Result<Vec<Artifact>, VaultError> {
-        self.meta.list_artifacts()
+    pub fn list_artifacts(&self, caller: impl Into<Caller>) -> Result<Vec<Artifact>, VaultError> {
+        let caller = caller.into();
+        let mut visible = Vec::new();
+        for artifact in self.meta.list_artifacts()? {
+            if self.may_inspect(&caller, artifact.id)? {
+                visible.push(artifact);
+            }
+        }
+        Ok(visible)
     }
 
-    /// List evidence.
+    /// List the evidence the caller may inspect.
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn list_evidence(&self) -> Result<Vec<Evidence>, VaultError> {
-        self.meta.list_evidence()
+    pub fn list_evidence(&self, caller: impl Into<Caller>) -> Result<Vec<Evidence>, VaultError> {
+        let caller = caller.into();
+        let mut visible = Vec::new();
+        for evidence in self.meta.list_evidence()? {
+            if self.may_inspect(&caller, evidence.artifact_id)? {
+                visible.push(evidence);
+            }
+        }
+        Ok(visible)
     }
 
     /// Locate duplicate relationships for a digest.
@@ -956,38 +1049,64 @@ impl Vault {
     pub fn locate_duplicate(
         &self,
         sha256: &Sha256Hex,
+        caller: impl Into<Caller>,
     ) -> Result<Vec<DuplicateRelationship>, VaultError> {
-        Ok(self
-            .meta
-            .list_duplicates()?
-            .into_iter()
-            .filter(|rel| &rel.sha256 == sha256)
-            .collect())
+        let mut found = self.list_duplicates(caller)?;
+        found.retain(|rel| &rel.sha256 == sha256);
+        Ok(found)
     }
 
-    /// List all duplicates.
+    /// List duplicates where the caller may inspect both artifacts.
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn list_duplicates(&self) -> Result<Vec<DuplicateRelationship>, VaultError> {
-        self.meta.list_duplicates()
+    pub fn list_duplicates(
+        &self,
+        caller: impl Into<Caller>,
+    ) -> Result<Vec<DuplicateRelationship>, VaultError> {
+        let caller = caller.into();
+        let mut visible = Vec::new();
+        for rel in self.meta.list_duplicates()? {
+            if self.may_inspect(&caller, rel.duplicate_artifact_id)?
+                && self.may_inspect(&caller, rel.canonical_artifact_id)?
+            {
+                visible.push(rel);
+            }
+        }
+        Ok(visible)
     }
 
-    /// Create a chain-of-custody event.
+    /// Create a chain-of-custody event. The caller needs the permission of the
+    /// operation the event records.
     ///
     /// # Errors
     /// Returns persistence errors.
     pub fn create_chain_event(
         &mut self,
+        caller: impl Into<Caller>,
         event_type: ChainEventType,
         artifact_id: Option<EntityId>,
         evidence_id: Option<EntityId>,
-        actor_type: ActorType,
-        actor_id: &str,
         reason: &str,
         source_reference: Option<String>,
         destination_reference: Option<String>,
     ) -> Result<crate::types::ChainOfCustodyEvent, VaultError> {
+        let caller = caller.into();
+        let scope = [
+            format!("event:{}", event_type.as_str()),
+            content_scope(&json!([
+                evidence_id,
+                reason,
+                source_reference,
+                destination_reference
+            ]))?,
+        ];
+        let actor = match artifact_id {
+            Some(id) => {
+                self.authorize_artifact(&caller, event_permission(event_type), id, &scope)?
+            }
+            None => self.authorize_vault(&caller, Action::VaultRepair, &scope)?,
+        };
         let prev = match artifact_id {
             Some(id) => self.meta.latest_event_hash(id)?,
             None => None,
@@ -996,8 +1115,8 @@ impl Vault {
             event_type,
             artifact_id,
             evidence_id,
-            actor_type,
-            actor_id,
+            actor_type(&actor),
+            &actor.subject_id,
             Utc::now(),
             reason,
             source_reference,
@@ -1017,12 +1136,17 @@ impl Vault {
     pub fn seal_evidence(
         &mut self,
         evidence: Evidence,
-        actor_id: &str,
+        caller: impl Into<Caller>,
     ) -> Result<Evidence, VaultError> {
         let artifact_id = evidence.artifact_id;
+        let scope = [content_scope(&json!(evidence))?];
+        let actor =
+            self.authorize_artifact(&caller.into(), Action::EvidenceSeal, artifact_id, &scope)?;
+        self.check_evidence_record(&evidence)?;
         let lifecycle = self.meta.get_vault_lifecycle(artifact_id)?;
         assert_vault_transition(lifecycle, VaultLifecycle::Sealed)?;
-        let sealed = hideeyesaw_domain::seal_evidence(evidence, actor_id, &self.audit, Utc::now())?;
+        let sealed =
+            hideeyesaw_domain::seal_evidence(evidence, &actor.subject_id, &self.audit, Utc::now())?;
         self.meta.upsert_evidence(&sealed)?;
         let mut artifact = self.meta.get_artifact(artifact_id)?;
         artifact.lifecycle_state = ArtifactLifecycle::Sealed;
@@ -1037,8 +1161,8 @@ impl Vault {
             ChainEventType::Sealed,
             Some(artifact_id),
             Some(sealed.id),
-            ActorType::Human,
-            actor_id,
+            actor_type(&actor),
+            &actor.subject_id,
             Utc::now(),
             "evidence sealed",
             None,
@@ -1052,7 +1176,7 @@ impl Vault {
             artifact_id,
             lifecycle,
             VaultLifecycle::Sealed,
-            actor_id,
+            &actor.subject_id,
             Some("sealed"),
             Utc::now(),
         )?;
@@ -1066,7 +1190,7 @@ impl Vault {
     pub fn export_evidence(
         &mut self,
         artifact_id: EntityId,
-        actor_id: &str,
+        caller: impl Into<Caller>,
         justification: &str,
         dest_relative: &str,
     ) -> Result<PathBuf, VaultError> {
@@ -1077,13 +1201,19 @@ impl Vault {
         }
         let rel = normalize_relative(dest_relative)?;
         let dest = resolve_under_root(&self.root.join("exports"), &rel)?;
-        let content = self.retrieve_artifact(artifact_id, actor_id)?;
+        let scope = [
+            format!("destination:{}", rel.display()),
+            format!("justification:{justification}"),
+        ];
+        let actor =
+            self.authorize_artifact(&caller.into(), Action::EvidenceExport, artifact_id, &scope)?;
+        let content = self.read_content(artifact_id, &actor)?;
         let artifact = self.meta.get_artifact(artifact_id)?;
         let package = json!({
             "schema_version": SCHEMA_VERSION,
             "artifact": artifact,
             "exported_at": Utc::now(),
-            "exported_by": actor_id,
+            "exported_by": actor.subject_id,
             "justification": justification,
         });
         let meta_bytes = serde_json::to_vec_pretty(&package)
@@ -1114,8 +1244,8 @@ impl Vault {
             ChainEventType::Exported,
             Some(artifact_id),
             None,
-            ActorType::Human,
-            actor_id,
+            actor_type(&actor),
+            &actor.subject_id,
             Utc::now(),
             justification,
             None,
@@ -1125,7 +1255,11 @@ impl Vault {
             None,
         )?;
         self.meta.append_chain_event(&event)?;
-        self.audit_allowed("vault.export_evidence", actor_id, Some(justification))?;
+        self.audit_allowed(
+            "vault.export_evidence",
+            &actor.subject_id,
+            Some(justification),
+        )?;
         Ok(dest)
     }
 
@@ -1136,8 +1270,10 @@ impl Vault {
     pub fn archive_artifact(
         &mut self,
         artifact_id: EntityId,
-        actor_id: &str,
+        caller: impl Into<Caller>,
     ) -> Result<Artifact, VaultError> {
+        let actor =
+            self.authorize_artifact(&caller.into(), Action::EvidenceArchive, artifact_id, &[])?;
         let lifecycle = self.meta.get_vault_lifecycle(artifact_id)?;
         assert_vault_transition(lifecycle, VaultLifecycle::Archived)?;
         let mut artifact = self.meta.get_artifact(artifact_id)?;
@@ -1153,8 +1289,8 @@ impl Vault {
             ChainEventType::Archived,
             Some(artifact_id),
             None,
-            ActorType::Human,
-            actor_id,
+            actor_type(&actor),
+            &actor.subject_id,
             Utc::now(),
             "archived",
             None,
@@ -1174,7 +1310,9 @@ impl Vault {
     pub fn validate_chain(
         &mut self,
         artifact_id: EntityId,
+        caller: impl Into<Caller>,
     ) -> Result<ChainValidationReport, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceVerify, artifact_id, &[])?;
         let events = self.meta.load_chain(artifact_id)?;
         let report = validate_chain(&events);
         if !report.valid {
@@ -1200,7 +1338,9 @@ impl Vault {
     pub fn identify_break(
         &self,
         artifact_id: EntityId,
+        caller: impl Into<Caller>,
     ) -> Result<Option<(usize, String)>, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceInspect, artifact_id, &[])?;
         Ok(identify_break(&self.meta.load_chain(artifact_id)?))
     }
 
@@ -1208,7 +1348,12 @@ impl Vault {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn export_chain_report(&self, artifact_id: EntityId) -> Result<Value, VaultError> {
+    pub fn export_chain_report(
+        &self,
+        artifact_id: EntityId,
+        caller: impl Into<Caller>,
+    ) -> Result<Value, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceInspect, artifact_id, &[])?;
         Ok(export_chain_report(&self.meta.load_chain(artifact_id)?))
     }
 
@@ -1219,7 +1364,9 @@ impl Vault {
     pub fn rebuild_read_only_index(
         &self,
         artifact_id: EntityId,
+        caller: impl Into<Caller>,
     ) -> Result<Vec<(String, String)>, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceInspect, artifact_id, &[])?;
         Ok(rebuild_read_only_index(&self.meta.load_chain(artifact_id)?))
     }
 
@@ -1227,7 +1374,8 @@ impl Vault {
     ///
     /// # Errors
     /// Returns persistence errors.
-    pub fn validate_vault(&self) -> Result<Value, VaultError> {
+    pub fn validate_vault(&self, caller: impl Into<Caller>) -> Result<Value, VaultError> {
+        self.authorize_vault(&caller.into(), Action::VaultInspect, &[])?;
         let mut issues = Vec::new();
         for artifact in self.meta.list_artifacts()? {
             let path = self.blobs.blob_path(&artifact.sha256)?;
@@ -1256,7 +1404,7 @@ impl Vault {
         Ok(json!({
             "ok": issues.is_empty(),
             "issues": issues,
-            "inspection": self.inspect_vault()?,
+            "inspection": self.inspection()?,
         }))
     }
 
@@ -1267,9 +1415,16 @@ impl Vault {
     pub fn repair_incomplete_ingest(
         &mut self,
         incomplete_id: EntityId,
-        actor_id: &str,
+        caller: impl Into<Caller>,
         action: &str,
     ) -> Result<Value, VaultError> {
+        let permission = if action == "report" {
+            Action::VaultInspect
+        } else {
+            Action::VaultRepair
+        };
+        let scope = [format!("incomplete_ingest:{incomplete_id}")];
+        let actor = self.authorize_vault(&caller.into(), permission, &scope)?;
         let items = self.meta.list_incomplete_ingests()?;
         let Some((_, payload)) = items.into_iter().find(|(id, _)| *id == incomplete_id) else {
             return Err(VaultError::NotFound(format!(
@@ -1286,7 +1441,7 @@ impl Vault {
                     .resolve_incomplete_ingest(incomplete_id, "discarded")?;
                 self.audit_allowed(
                     "vault.repair_incomplete_ingest.discard",
-                    actor_id,
+                    &actor.subject_id,
                     Some(&payload),
                 )?;
                 Ok(json!({"status":"discarded","id": incomplete_id.to_string()}))
@@ -1303,12 +1458,23 @@ impl Vault {
         }
     }
 
-    /// Upsert evidence metadata into the vault store.
+    /// Create or change an unsealed evidence record.
     ///
     /// # Errors
-    /// Returns persistence errors.
-    pub fn store_evidence(&mut self, evidence: &Evidence) -> Result<(), VaultError> {
+    /// Returns when not permitted, or when the record is or claims to be sealed.
+    pub fn store_evidence(
+        &mut self,
+        evidence: &Evidence,
+        caller: impl Into<Caller>,
+    ) -> Result<(), VaultError> {
+        self.authorize_artifact(
+            &caller.into(),
+            Action::EvidenceAnnotate,
+            evidence.artifact_id,
+            &[content_scope(&json!(evidence))?],
+        )?;
         evidence.validate()?;
+        self.check_evidence_record(evidence)?;
         self.meta.upsert_evidence(evidence)?;
         Ok(())
     }
@@ -1345,7 +1511,132 @@ impl Vault {
         Ok(())
     }
 
-    fn enforce_policy(&self, request: &IngestRequest) -> Result<(), VaultError> {
+    /// Reject evidence that would replace a sealed record, arrive already
+    /// sealed, or take over another artifact's record.
+    fn check_evidence_record(&self, evidence: &Evidence) -> Result<(), VaultError> {
+        let stored = match self.meta.get_evidence(evidence.id) {
+            Ok(stored) => Some(stored),
+            Err(VaultError::NotFound(_)) => None,
+            Err(err) => return Err(err),
+        };
+        if is_sealed(evidence) || stored.as_ref().is_some_and(is_sealed) {
+            return Err(VaultError::SealedImmutable(evidence.id.to_string()));
+        }
+        if stored.is_some_and(|stored| stored.artifact_id != evidence.artifact_id) {
+            return Err(VaultError::Conflict(
+                "evidence id belongs to another artifact".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn authorize_ingest(&self, request: &IngestRequest) -> Result<Subject, VaultError> {
+        // Identified by content so that an approval covers exactly these bytes.
+        let resource = ResourceAttributes::new(
+            ResourceType::Evidence,
+            request.sha256.as_str(),
+            VaultLifecycle::Received.as_str(),
+            DateTime::UNIX_EPOCH,
+        )
+        .in_case(case_of(&request.authorization_scope));
+        Ok(self.auth.authorize(
+            &request.caller,
+            Action::EvidenceIngest,
+            resource,
+            &[],
+            Action::EvidenceIngest.as_str(),
+            EnforcementPoint::Vault,
+        )?)
+    }
+
+    fn authorize_vault(
+        &self,
+        caller: &Caller,
+        action: Action,
+        scope: &[String],
+    ) -> Result<Subject, VaultError> {
+        let resource =
+            ResourceAttributes::new(ResourceType::Vault, "vault", "active", DateTime::UNIX_EPOCH);
+        Ok(self.auth.authorize(
+            caller,
+            action,
+            resource,
+            scope,
+            action.as_str(),
+            EnforcementPoint::Vault,
+        )?)
+    }
+
+    fn authorize_artifact(
+        &self,
+        caller: &Caller,
+        action: Action,
+        artifact_id: EntityId,
+        scope: &[String],
+    ) -> Result<Subject, VaultError> {
+        Ok(self.auth.authorize(
+            caller,
+            action,
+            self.artifact_resource(caller, action, artifact_id)?,
+            scope,
+            action.as_str(),
+            EnforcementPoint::Vault,
+        )?)
+    }
+
+    fn may_inspect(&self, caller: &Caller, artifact_id: EntityId) -> Result<bool, VaultError> {
+        let action = Action::EvidenceInspect;
+        let resource = self.artifact_resource(caller, action, artifact_id)?;
+        let decision = self.auth.decide(
+            caller,
+            action,
+            resource,
+            &[],
+            action.as_str(),
+            EnforcementPoint::Vault,
+        );
+        Ok(decision.effect == DecisionEffect::Allow)
+    }
+
+    /// Describe an artifact from the vault's own records.
+    fn artifact_resource(
+        &self,
+        caller: &Caller,
+        action: Action,
+        artifact_id: EntityId,
+    ) -> Result<ResourceAttributes, VaultError> {
+        let artifact = self.meta.get_artifact(artifact_id).inspect_err(|_| {
+            self.auth.refuse(
+                caller,
+                action.as_str(),
+                ResourceType::Evidence.as_str(),
+                &artifact_id.to_string(),
+                ReasonCode::UnknownResource,
+                EnforcementPoint::Vault,
+            );
+        })?;
+        let lifecycle = self.meta.get_vault_lifecycle(artifact_id)?;
+        let provenance = self.meta.get_provenance(artifact_id)?;
+        let mut resource = ResourceAttributes::new(
+            ResourceType::Evidence,
+            artifact_id.to_string(),
+            lifecycle.as_str(),
+            artifact.updated_at,
+        )
+        .in_case(case_of(&provenance.authorization_scope));
+        if lifecycle.blocks_retrieval() {
+            resource.quarantine_status = Some("quarantined".into());
+        }
+        Ok(resource)
+    }
+
+    fn subject(&self, caller: &Caller) -> Result<Subject, VaultError> {
+        self.auth
+            .subject(&caller.actor_id)
+            .map_err(VaultError::from)
+    }
+
+    fn enforce_fortress(&self, request: &IngestRequest) -> Result<(), VaultError> {
         let ctx = FortressContext {
             firmware_signed: true,
             hash_valid: Sha256Hex::parse(request.sha256.as_str()).is_ok(),
@@ -1363,17 +1654,6 @@ impl Vault {
         if !decision.allowed {
             return Err(VaultError::PolicyDenied(decision.reasons.join("; ")));
         }
-        // Server-side ABAC authorization (deny-by-default). Client UI checks are never authoritative.
-        authorize_evidence_ingest(
-            &self.auth,
-            &request.actor_id,
-            request.actor_type.as_str(),
-            &request.authorization_scope,
-            None,
-            "vault.ingest_artifact",
-            EnforcementPoint::Vault,
-        )
-        .map_err(|err| VaultError::PolicyDenied(err.to_string()))?;
         Ok(())
     }
 
@@ -1460,6 +1740,12 @@ impl Vault {
         Ok(())
     }
 
+    /// Subjects, policies, approvals and decision log of this vault.
+    #[must_use]
+    pub const fn authorization(&self) -> &AuthorizationServices {
+        &self.auth
+    }
+
     /// Borrow audit log.
     #[must_use]
     pub const fn audit_log(&self) -> &AuditLog {
@@ -1476,6 +1762,62 @@ impl Vault {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+}
+
+/// Location of a vault's authorization database.
+#[must_use]
+pub fn authorization_database(vault_root: &Path) -> PathBuf {
+    vault_root.join("metadata").join("authorization.db")
+}
+
+fn open_authorization(vault_root: &Path) -> Result<AuthorizationServices, VaultError> {
+    Ok(AuthorizationServices::open(authorization_database(
+        vault_root,
+    ))?)
+}
+
+fn case_of(authorization_scope: &str) -> &str {
+    authorization_scope
+        .strip_prefix("case:")
+        .unwrap_or(authorization_scope)
+}
+
+fn is_sealed(evidence: &Evidence) -> bool {
+    evidence.lifecycle_state == EvidenceLifecycle::Sealed || evidence.sealed_at.is_some()
+}
+
+const fn actor_type(subject: &Subject) -> ActorType {
+    match subject.subject_type {
+        SubjectType::HumanUser => ActorType::Human,
+        SubjectType::AiAgent => ActorType::AiAgent,
+        SubjectType::BackgroundWorker => ActorType::Job,
+        SubjectType::SystemProcess => ActorType::System,
+        _ => ActorType::Service,
+    }
+}
+
+const fn event_permission(event_type: ChainEventType) -> Action {
+    match event_type {
+        ChainEventType::Created
+        | ChainEventType::Received
+        | ChainEventType::Imported
+        | ChainEventType::Stored
+        | ChainEventType::DuplicateDetected => Action::EvidenceIngest,
+        ChainEventType::Hashed
+        | ChainEventType::Validated
+        | ChainEventType::Verified
+        | ChainEventType::Quarantined
+        | ChainEventType::IntegrityCheckPassed
+        | ChainEventType::IntegrityCheckFailed => Action::EvidenceVerify,
+        ChainEventType::Accessed | ChainEventType::RetrievalFailed => Action::EvidenceRead,
+        ChainEventType::Annotated | ChainEventType::MutationRejected => Action::EvidenceAnnotate,
+        ChainEventType::Exported => Action::EvidenceExport,
+        ChainEventType::Sealed => Action::EvidenceSeal,
+        ChainEventType::Released => Action::EvidenceRelease,
+        ChainEventType::Archived => Action::EvidenceArchive,
+        ChainEventType::DeletionRejected => Action::EvidenceDelete,
+        ChainEventType::RetentionAction => Action::EvidenceRetain,
     }
 }
 

@@ -10,10 +10,11 @@ use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::database;
 use crate::decision::{AuthorizationDecision, DecisionEffect};
 use crate::error::AuthError;
 use crate::request::AuthorizationRequest;
-use crate::subject::SubjectType;
+use crate::subject::{IdentityStatus, SubjectType};
 
 /// Enforcement point that produced the decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +116,33 @@ pub struct DecisionLogRecord {
     pub schema_version: String,
 }
 
+/// Request fields written to a decision record.
+#[derive(Debug, Clone, Copy)]
+pub struct LoggedRequest<'a> {
+    /// Correlation id.
+    pub correlation_id: &'a str,
+    /// Subject id as named by the caller.
+    pub subject_id: &'a str,
+    /// Subject type, or `unknown`.
+    pub subject_type: &'a str,
+    /// Action string, registered or not.
+    pub action: &'a str,
+    /// Resource type, or `unknown`.
+    pub resource_type: &'a str,
+    /// Resource id.
+    pub resource_id: &'a str,
+    /// Requested scope.
+    pub requested_scope: &'a [String],
+}
+
+/// Limit caller-controlled text; an empty value stays visible as `unknown`.
+fn bounded(value: &str, max: usize) -> String {
+    if value.trim().is_empty() {
+        return "unknown".into();
+    }
+    value.chars().take(max).collect()
+}
+
 /// Query filter for decision logs.
 #[derive(Debug, Clone, Default)]
 pub struct DecisionQuery {
@@ -182,10 +210,7 @@ impl DecisionLog {
     /// # Errors
     /// Returns persistence errors.
     pub fn open_sqlite(path: impl AsRef<Path>) -> Result<Self, AuthError> {
-        let conn = Connection::open(path.as_ref())
-            .map_err(|err| AuthError::DecisionLog(err.to_string()))?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(log_error)?;
+        let conn = database::open(path.as_ref())?;
         conn.execute_batch(
             r"
             CREATE TABLE IF NOT EXISTS decision_log (
@@ -276,6 +301,37 @@ impl DecisionLog {
         request: &AuthorizationRequest,
         enforcement_point: EnforcementPoint,
     ) -> Result<DecisionLogRecord, AuthError> {
+        let subject = &request.subject;
+        let subject_type = if subject.identity_status == IdentityStatus::Unknown {
+            "unknown"
+        } else {
+            subject.subject_type.as_str()
+        };
+        self.append(
+            decision,
+            LoggedRequest {
+                correlation_id: &request.correlation_id,
+                subject_id: &subject.subject_id,
+                subject_type,
+                action: request.action.as_str(),
+                resource_type: request.resource.resource_type.as_str(),
+                resource_id: &request.resource.resource_id,
+                requested_scope: &request.requested_scope,
+            },
+            enforcement_point,
+        )
+    }
+
+    /// Record a decision for a request that may not have resolved to known types.
+    ///
+    /// # Errors
+    /// Returns persistence / hashing errors.
+    pub fn append(
+        &self,
+        decision: &AuthorizationDecision,
+        request: LoggedRequest<'_>,
+        enforcement_point: EnforcementPoint,
+    ) -> Result<DecisionLogRecord, AuthError> {
         let mut guard = self
             .inner
             .lock()
@@ -283,18 +339,18 @@ impl DecisionLog {
         let mut record = DecisionLogRecord {
             decision_id: decision.decision_id.clone(),
             request_id: decision.request_id.clone(),
-            correlation_id: request.correlation_id.clone(),
-            subject_id: request.subject.subject_id.clone(),
-            subject_type: request.subject.subject_type.as_str().to_string(),
-            action: request.action.as_str().to_string(),
-            resource_id: request.resource.resource_id.clone(),
-            resource_type: request.resource.resource_type.as_str().to_string(),
+            correlation_id: bounded(request.correlation_id, 128),
+            subject_id: bounded(request.subject_id, 256),
+            subject_type: request.subject_type.to_string(),
+            action: bounded(request.action, 256),
+            resource_id: bounded(request.resource_id, 256),
+            resource_type: request.resource_type.to_string(),
             decision: decision.effect,
             reason_code: decision.reason_code.as_str().to_string(),
             matched_policy_ids: decision.matched_policy_ids.clone(),
             policy_versions: decision.policy_versions.clone(),
             approval_id: decision.approval_id.clone(),
-            requested_scope: request.requested_scope.clone(),
+            requested_scope: request.requested_scope.to_vec(),
             evaluated_at: decision.decision_timestamp,
             evaluation_duration_us: decision.evaluation_duration_us,
             enforcement_point: enforcement_point.as_str().to_string(),

@@ -9,6 +9,9 @@ use crate::error::AuthError;
 use crate::resource::ResourceAttributes;
 use crate::subject::{IdentityStatus, Subject};
 
+/// Longest a request may wait between being made and being evaluated.
+pub const MAX_REQUEST_AGE_SECONDS: u64 = 300;
+
 /// Environment attributes for policy evaluation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentContext {
@@ -52,7 +55,7 @@ impl Default for EnvironmentContext {
             approval_context: None,
             emergency_mode: false,
             policy_version: None,
-            max_request_age_seconds: 300,
+            max_request_age_seconds: MAX_REQUEST_AGE_SECONDS,
             attributes: Map::new(),
         }
     }

@@ -1,7 +1,8 @@
 //! Central HideEyeSaw authorization evaluator (deny-by-default, fail closed).
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use chrono::Utc;
 use hideeyesaw_domain::{Policy, PolicyEffect, PolicyLifecycle};
 use serde_json::json;
 
@@ -13,7 +14,7 @@ use crate::decision::{AuthorizationDecision, DecisionEffect, ReasonCode};
 use crate::decision_log::{new_decision_id, DecisionLog, EnforcementPoint};
 use crate::error::AuthError;
 use crate::matcher::{match_action_selector, match_resource_selector, match_subject_selector};
-use crate::request::AuthorizationRequest;
+use crate::request::{AuthorizationRequest, MAX_REQUEST_AGE_SECONDS};
 use crate::resource::ResourceType;
 use crate::store::PolicyStore;
 use crate::subject::SubjectType;
@@ -28,6 +29,8 @@ pub struct AuthorizationEvaluator<'a> {
     pub decision_log: &'a DecisionLog,
     /// Enforcement point for logging.
     pub enforcement_point: EnforcementPoint,
+    /// An evaluation that takes longer than this is denied.
+    pub time_limit: Duration,
 }
 
 impl<'a> AuthorizationEvaluator<'a> {
@@ -44,22 +47,36 @@ impl<'a> AuthorizationEvaluator<'a> {
             approvals,
             decision_log,
             enforcement_point,
+            time_limit: Duration::from_secs(5),
         }
     }
 
     /// Evaluate an authorization request.
     ///
     /// An allow is returned only after the nonce is claimed, any approval is
-    /// consumed, and the decision is durably logged.
+    /// consumed, and the decision is durably logged. Time comes from this host,
+    /// so a caller cannot make a stale request or expired approval look current.
     #[must_use]
     pub fn evaluate(&self, request: &AuthorizationRequest) -> AuthorizationDecision {
+        let mut request = request.clone();
+        request.environment.current_time = Utc::now();
+        request.environment.max_request_age_seconds = request
+            .environment
+            .max_request_age_seconds
+            .min(MAX_REQUEST_AGE_SECONDS);
+        let request = &request;
         let started = Instant::now();
         let decision_id = new_decision_id();
         let duration = || started.elapsed().as_micros() as u64;
 
         let decision = self
             .evaluate_inner(request, &decision_id, duration, true)
-            .and_then(|planned| self.commit_allow(request, planned))
+            .and_then(|planned| {
+                if started.elapsed() > self.time_limit {
+                    return Err(AuthError::EvaluationFailed("evaluation timed out".into()));
+                }
+                self.commit_allow(request, planned)
+            })
             .unwrap_or_else(|err| self.map_error(request, &decision_id, err, duration()));
 
         match self
@@ -138,6 +155,14 @@ impl<'a> AuthorizationEvaluator<'a> {
     ) -> Result<AuthorizationDecision, AuthError> {
         // 1. Validate request
         request.validate()?;
+
+        if request.action.family() != request.resource.resource_type.as_str() {
+            return Err(AuthError::InvalidRequest(format!(
+                "action {} does not apply to a {} resource",
+                request.action.as_str(),
+                request.resource.resource_type.as_str()
+            )));
+        }
 
         // Hard resource / integrity guards (before policy match).
         if let Some(d) = self.resource_guards(request, decision_id, duration()) {
@@ -259,9 +284,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         let matched_ids: Vec<String> = grants.iter().map(|p| p.id.to_string()).collect();
         let versions: Vec<String> = grants.iter().map(|p| p.version.clone()).collect();
 
-        let ai_export = request.subject.subject_type.is_ai_agent()
-            && matches!(request.action, Action::EvidenceExport | Action::CaseExport);
-        if gated.is_some() || ai_export {
+        if gated.is_some() || request.action.is_high_impact() {
             return self.pending_or_approved(
                 request,
                 decision_id,
@@ -304,12 +327,22 @@ impl<'a> AuthorizationEvaluator<'a> {
         commit: bool,
     ) -> Result<AuthorizationDecision, AuthError> {
         // Approval cannot override an explicit deny (already handled).
+        let policy_version = format!("{}@{}", chosen.id, chosen.version);
         if let Some(approval_id) = &request.environment.approval_context {
             match self.approvals.validate_for_request(
                 approval_id,
                 request,
                 request.environment.current_time,
             ) {
+                Ok(record) if record.policy_version != policy_version => {
+                    return Ok(AuthorizationDecision::denied(
+                        decision_id,
+                        &request.request_id,
+                        ReasonCode::ApprovalMismatch,
+                        summary(request, "the approving policy changed"),
+                        duration_us,
+                    ));
+                }
                 Ok(record) => {
                     return Ok(AuthorizationDecision {
                         decision_id: decision_id.into(),
@@ -358,7 +391,7 @@ impl<'a> AuthorizationEvaluator<'a> {
         let approval_id = if commit {
             let record = self.approvals.request_approval(
                 request,
-                chosen.version.clone(),
+                policy_version,
                 ttl,
                 two_person,
                 reuse_allowed,
@@ -454,8 +487,11 @@ impl<'a> AuthorizationEvaluator<'a> {
                 duration_us,
             ));
         }
-        // Permission and policy administration belong to humans.
-        if matches!(
+        // Nobody widens their own access, and permission and policy
+        // administration belong to humans.
+        let widens_own_access = request.action == Action::UserAssignScope
+            && request.resource.resource_id == request.subject.subject_id;
+        let administrative = matches!(
             request.action,
             Action::UserAssignScope
                 | Action::UserRevokeScope
@@ -463,7 +499,9 @@ impl<'a> AuthorizationEvaluator<'a> {
                 | Action::PolicySuspend
                 | Action::PolicyRevoke
                 | Action::PolicyRollback
-        ) && request.subject.subject_type != SubjectType::HumanUser
+        );
+        if widens_own_access
+            || (administrative && request.subject.subject_type != SubjectType::HumanUser)
         {
             return Some(AuthorizationDecision::denied(
                 decision_id,
@@ -516,7 +554,8 @@ impl<'a> AuthorizationEvaluator<'a> {
 
 /// Whether the subject owns the resource or was granted its case or id.
 ///
-/// Resources with neither an owner nor a case are governed by policy alone.
+/// Evidence and cases without either are out of everyone's reach. Other
+/// resources without either are governed by policy alone.
 fn within_scope(request: &AuthorizationRequest) -> bool {
     let (subject, resource) = (&request.subject, &request.resource);
     if resource.owner_reference.as_deref() == Some(subject.subject_id.as_str()) {
@@ -524,7 +563,10 @@ fn within_scope(request: &AuthorizationRequest) -> bool {
     }
     let case = resource.case_reference.as_deref();
     if resource.owner_reference.is_none() && case.is_none() {
-        return true;
+        return !matches!(
+            resource.resource_type,
+            ResourceType::Evidence | ResourceType::Case
+        );
     }
     case.is_some_and(|c| subject.member_of_case(c))
         || subject.authorization_scope.iter().any(|scope| {

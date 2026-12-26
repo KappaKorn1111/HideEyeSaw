@@ -6,7 +6,7 @@ use crate::error::AuthError;
 
 /// Registered authorization actions. Unknown actions are denied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum Action {
     // User
     /// Read user.
@@ -127,6 +127,26 @@ pub enum Action {
     PolicyRollback,
     /// Export decision log.
     DecisionLogExport,
+    /// Release evidence from quarantine.
+    EvidenceRelease,
+    /// Reject quarantined evidence.
+    EvidenceReject,
+    /// Query and verify the decision log.
+    DecisionLogRead,
+    /// Archive a decision-log snapshot.
+    DecisionLogArchive,
+    /// Read an approval request.
+    ApprovalRead,
+    /// Approve or reject an approval request.
+    ApprovalDecide,
+    /// Cancel one's own approval request.
+    ApprovalCancel,
+    /// Inspect vault-wide state.
+    VaultInspect,
+    /// Change vault encryption configuration.
+    VaultConfigure,
+    /// Discard an incomplete ingest.
+    VaultRepair,
 }
 
 impl Action {
@@ -190,6 +210,16 @@ impl Action {
             Self::PolicySimulate => "policy.simulate",
             Self::PolicyRollback => "policy.rollback",
             Self::DecisionLogExport => "decision_log.export",
+            Self::EvidenceRelease => "evidence.release",
+            Self::EvidenceReject => "evidence.reject",
+            Self::DecisionLogRead => "decision_log.read",
+            Self::DecisionLogArchive => "decision_log.archive",
+            Self::ApprovalRead => "approval.read",
+            Self::ApprovalDecide => "approval.decide",
+            Self::ApprovalCancel => "approval.cancel",
+            Self::VaultInspect => "vault.inspect",
+            Self::VaultConfigure => "vault.configure",
+            Self::VaultRepair => "vault.repair",
         }
     }
 
@@ -199,7 +229,14 @@ impl Action {
         &ALL_ACTIONS
     }
 
-    /// Whether this action is high-impact and may require stronger approval.
+    /// Resource family the action applies to (the part before the dot).
+    #[must_use]
+    pub fn family(self) -> &'static str {
+        self.as_str().split('.').next().unwrap_or_default()
+    }
+
+    /// Whether this action always needs human approval, even when the matching
+    /// policy is a plain allow.
     #[must_use]
     pub const fn is_high_impact(self) -> bool {
         matches!(
@@ -222,6 +259,8 @@ impl Action {
                 | Self::DecisionLogExport
                 | Self::CaseExport
                 | Self::UpdateRevoke
+                | Self::EvidenceRelease
+                | Self::VaultConfigure
         )
     }
 
@@ -232,7 +271,21 @@ impl Action {
     }
 }
 
-const ALL_ACTIONS: [Action; 56] = [
+impl TryFrom<String> for Action {
+    type Error = AuthError;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        parse_action(&raw)
+    }
+}
+
+impl From<Action> for String {
+    fn from(action: Action) -> Self {
+        action.as_str().into()
+    }
+}
+
+const ALL_ACTIONS: [Action; 66] = [
     Action::UserRead,
     Action::UserCreate,
     Action::UserUpdate,
@@ -289,6 +342,16 @@ const ALL_ACTIONS: [Action; 56] = [
     Action::PolicySimulate,
     Action::PolicyRollback,
     Action::DecisionLogExport,
+    Action::EvidenceRelease,
+    Action::EvidenceReject,
+    Action::DecisionLogRead,
+    Action::DecisionLogArchive,
+    Action::ApprovalRead,
+    Action::ApprovalDecide,
+    Action::ApprovalCancel,
+    Action::VaultInspect,
+    Action::VaultConfigure,
+    Action::VaultRepair,
 ];
 
 /// Parse a dotted action string. Unknown actions error (caller must deny+log).

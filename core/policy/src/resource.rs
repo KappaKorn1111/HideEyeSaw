@@ -24,6 +24,10 @@ pub enum ResourceType {
     Policy,
     /// Decision log resource.
     DecisionLog,
+    /// Approval request resource.
+    Approval,
+    /// Whole-vault resource.
+    Vault,
 }
 
 impl ResourceType {
@@ -39,6 +43,8 @@ impl ResourceType {
             Self::Update => "update",
             Self::Policy => "policy",
             Self::DecisionLog => "decision_log",
+            Self::Approval => "approval",
+            Self::Vault => "vault",
         }
     }
 
@@ -54,6 +60,8 @@ impl ResourceType {
             "update" => Some(Self::Update),
             "policy" => Some(Self::Policy),
             "decision_log" => Some(Self::DecisionLog),
+            "approval" => Some(Self::Approval),
+            "vault" => Some(Self::Vault),
             _ => None,
         }
     }
@@ -96,6 +104,40 @@ pub struct ResourceAttributes {
 }
 
 impl ResourceAttributes {
+    /// Resource with only the attributes every request needs.
+    #[must_use]
+    pub fn new(
+        resource_type: ResourceType,
+        resource_id: impl Into<String>,
+        lifecycle_state: impl Into<String>,
+        updated_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            resource_id: resource_id.into(),
+            resource_type,
+            owner_reference: None,
+            classification: None,
+            lifecycle_state: lifecycle_state.into(),
+            case_reference: None,
+            device_reference: None,
+            provenance_status: None,
+            integrity_status: None,
+            quarantine_status: None,
+            sensitivity: None,
+            created_by: None,
+            created_at: updated_at,
+            updated_at,
+            attributes: Map::new(),
+        }
+    }
+
+    /// Bind the resource to a case.
+    #[must_use]
+    pub fn in_case(mut self, case: impl Into<String>) -> Self {
+        self.case_reference = Some(case.into());
+        self
+    }
+
     /// Canonical `type:id` selector form.
     #[must_use]
     pub fn selector(&self) -> String {

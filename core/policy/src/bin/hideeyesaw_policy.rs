@@ -1,8 +1,8 @@
 //! HideEyeSaw policy engine CLI.
 //!
-//! Usage: `hideeyesaw-policy <command-json-file|->`
+//! Usage: `hideeyesaw-policy <authorization-db> <command-json-file|->`
 
-use hideeyesaw_policy::{run_command, PolicyCommand, PolicyRuntime};
+use hideeyesaw_policy::{run_command, AuthorizationServices, PolicyCommand};
 use std::env;
 use std::fs;
 use std::io::{self, Read};
@@ -10,8 +10,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args = env::args().skip(1);
-    let Some(path) = args.next() else {
-        eprintln!("usage: hideeyesaw-policy <command-json-file|->");
+    let (Some(database), Some(path)) = (args.next(), args.next()) else {
+        eprintln!("usage: hideeyesaw-policy <authorization-db> <command-json-file|->");
         return ExitCode::from(2);
     };
 
@@ -40,8 +40,14 @@ fn main() -> ExitCode {
         }
     };
 
-    let runtime = PolicyRuntime::new();
-    let result = run_command(&runtime, command);
+    let services = match AuthorizationServices::open(&database) {
+        Ok(services) => services,
+        Err(err) => {
+            eprintln!("failed to open authorization database: {err}");
+            return ExitCode::from(2);
+        }
+    };
+    let result = run_command(&services, command);
     match serde_json::to_string_pretty(&result) {
         Ok(text) => {
             println!("{text}");

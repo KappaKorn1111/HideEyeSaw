@@ -1,14 +1,17 @@
 //! Human-approval workflow for high-impact authorization.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Duration, Utc};
 use hideeyesaw_domain::{sha256_canonical, EntityId};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::action::Action;
+use crate::database::{self, store_error};
 use crate::error::AuthError;
 use crate::request::AuthorizationRequest;
 use crate::subject::SubjectType;
@@ -95,6 +98,10 @@ pub struct ApprovalRecord {
     pub requested_action: String,
     /// Resource id.
     pub resource_id: String,
+    /// Resource type string.
+    pub resource_type: String,
+    /// Case the resource belongs to, which limits who may decide.
+    pub case_reference: Option<String>,
     /// Hash of resource state at request time.
     pub resource_state_hash: String,
     /// Requested scope.
@@ -131,17 +138,82 @@ pub struct ApprovalRecord {
     pub consumed: bool,
 }
 
-/// In-memory approval store (server-side authoritative).
+/// Server-side approval store, in memory or in the authorization database.
 #[derive(Debug, Default, Clone)]
 pub struct ApprovalStore {
-    inner: Arc<Mutex<HashMap<String, ApprovalRecord>>>,
+    inner: Arc<Mutex<Backend>>,
+}
+
+#[derive(Debug)]
+enum Backend {
+    Memory(HashMap<String, ApprovalRecord>),
+    Database(Connection),
+}
+
+impl Default for Backend {
+    fn default() -> Self {
+        Self::Memory(HashMap::new())
+    }
+}
+
+fn not_found(approval_id: &str) -> AuthError {
+    AuthError::Approval(format!("approval not found: {approval_id}"))
+}
+
+fn save(conn: &Connection, record: &ApprovalRecord) -> Result<(), AuthError> {
+    let payload =
+        serde_json::to_string(record).map_err(|err| AuthError::Serialization(err.to_string()))?;
+    conn.execute(
+        "INSERT INTO approvals (approval_id, payload) VALUES (?1, ?2)
+         ON CONFLICT(approval_id) DO UPDATE SET payload = excluded.payload",
+        params![record.approval_id, payload],
+    )
+    .map_err(store_error)?;
+    Ok(())
+}
+
+fn read(conn: &Connection, approval_id: &str) -> Result<ApprovalRecord, AuthError> {
+    let payload: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM approvals WHERE approval_id = ?1",
+            params![approval_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(store_error)?;
+    let payload = payload.ok_or_else(|| not_found(approval_id))?;
+    serde_json::from_str(&payload).map_err(|err| AuthError::Serialization(err.to_string()))
 }
 
 impl ApprovalStore {
-    /// Create an empty store.
+    /// Create an empty in-memory store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Open or create approvals in the authorization database.
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub fn open(path: &Path) -> Result<Self, AuthError> {
+        let conn = database::open(path)?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS approvals (
+                approval_id TEXT PRIMARY KEY NOT NULL,
+                payload TEXT NOT NULL
+            );",
+        )
+        .map_err(store_error)?;
+        Ok(Self {
+            inner: Arc::new(Mutex::new(Backend::Database(conn))),
+        })
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Backend>, AuthError> {
+        self.inner
+            .lock()
+            .map_err(|_| AuthError::Approval("approval store lock poisoned".into()))
     }
 
     /// Create an approval request bound to the authorization request.
@@ -169,6 +241,8 @@ impl ApprovalStore {
             subject_id: request.subject.subject_id.clone(),
             requested_action: request.action.as_str().to_string(),
             resource_id: request.resource.resource_id.clone(),
+            resource_type: request.resource.resource_type.as_str().to_string(),
+            case_reference: request.resource.case_reference.clone(),
             resource_state_hash: state_hash,
             requested_scope: request.requested_scope.clone(),
             reason: reason.into(),
@@ -192,12 +266,13 @@ impl ApprovalStore {
     }
 
     fn insert(&self, record: ApprovalRecord) -> Result<(), AuthError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Approval("approval store lock poisoned".into()))?;
-        guard.insert(record.approval_id.clone(), record);
-        Ok(())
+        match &mut *self.lock()? {
+            Backend::Memory(records) => {
+                records.insert(record.approval_id.clone(), record);
+                Ok(())
+            }
+            Backend::Database(conn) => save(conn, &record),
+        }
     }
 
     /// Fetch by id.
@@ -205,14 +280,13 @@ impl ApprovalStore {
     /// # Errors
     /// Returns when missing or lock poisoned.
     pub fn get(&self, approval_id: &str) -> Result<ApprovalRecord, AuthError> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Approval("approval store lock poisoned".into()))?;
-        guard
-            .get(approval_id)
-            .cloned()
-            .ok_or_else(|| AuthError::Approval(format!("approval not found: {approval_id}")))
+        match &*self.lock()? {
+            Backend::Memory(records) => records
+                .get(approval_id)
+                .cloned()
+                .ok_or_else(|| not_found(approval_id)),
+            Backend::Database(conn) => read(conn, approval_id),
+        }
     }
 
     /// Run `apply` on a record while holding the store lock. State changes made
@@ -223,21 +297,31 @@ impl ApprovalStore {
         now: DateTime<Utc>,
         apply: impl FnOnce(&mut ApprovalRecord) -> Result<T, AuthError>,
     ) -> Result<T, AuthError> {
-        let mut guard = self
-            .inner
-            .lock()
-            .map_err(|_| AuthError::Approval("approval store lock poisoned".into()))?;
-        let record = guard
-            .get_mut(approval_id)
-            .ok_or_else(|| AuthError::Approval(format!("approval not found: {approval_id}")))?;
-        if now >= record.expires_at && record.is_open() {
-            record.approval_state = ApprovalState::Expired;
-            record.updated_at = now;
+        let guarded = |record: &mut ApprovalRecord| {
+            if now >= record.expires_at && record.is_open() {
+                record.approval_state = ApprovalState::Expired;
+                record.updated_at = now;
+            }
+            if record.approval_state == ApprovalState::Expired {
+                return Err(AuthError::Approval("approval expired".into()));
+            }
+            apply(record)
+        };
+        match &mut *self.lock()? {
+            Backend::Memory(records) => guarded(
+                records
+                    .get_mut(approval_id)
+                    .ok_or_else(|| not_found(approval_id))?,
+            ),
+            Backend::Database(conn) => {
+                let tx = database::write_tx(conn)?;
+                let mut record = read(&tx, approval_id)?;
+                let outcome = guarded(&mut record);
+                save(&tx, &record)?;
+                tx.commit().map_err(store_error)?;
+                outcome
+            }
         }
-        if record.approval_state == ApprovalState::Expired {
-            return Err(AuthError::Approval("approval expired".into()));
-        }
-        apply(record)
     }
 
     /// Approve an approval request.

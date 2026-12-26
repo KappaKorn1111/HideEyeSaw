@@ -30,11 +30,12 @@ pub mod action;
 pub mod admin;
 pub mod ai_boundary;
 pub mod approval;
-pub mod bridge;
 pub mod commands;
 pub mod conditions;
+mod database;
 pub mod decision;
 pub mod decision_log;
+pub mod directory;
 pub mod enforcement;
 pub mod error;
 pub mod evaluator;
@@ -42,19 +43,21 @@ pub mod fortress;
 pub mod matcher;
 pub mod request;
 pub mod resource;
+pub mod services;
 pub mod store;
 pub mod subject;
 
 pub use action::{is_known_action, parse_action, Action};
 pub use admin::{
     activate_policy, archive_policy, compare_policy_versions, create_policy, review_policy,
-    revoke_policy, rollback_policy_version, suspend_policy, validate_policy,
+    revise_policy, revoke_policy, rollback_policy_version, stored_version, suspend_policy,
+    validate_policy, PolicyDraft,
 };
 pub use approval::{ApprovalRecord, ApprovalState, ApprovalStore, ApproverType};
-pub use bridge::{authorize_evidence_ingest, subject_type_from_actor, AuthorizationServices};
-pub use commands::{run_command, CommandResult, PolicyCommand, PolicyRuntime};
+pub use commands::{run_command, CommandResult, PolicyCommand};
 pub use decision::{AuthorizationDecision, DecisionEffect, ReasonCode};
-pub use decision_log::{DecisionLog, DecisionLogRecord, EnforcementPoint};
+pub use decision_log::{DecisionLog, DecisionLogRecord, DecisionQuery, EnforcementPoint};
+pub use directory::{new_subject, SubjectDirectory};
 pub use enforcement::{authorize_or_deny, deny_message, require_effect};
 pub use error::AuthError;
 pub use evaluator::AuthorizationEvaluator;
@@ -63,5 +66,6 @@ pub use fortress::{
 };
 pub use request::{AuthorizationRequest, EnvironmentContext};
 pub use resource::{ResourceAttributes, ResourceType};
+pub use services::{content_scope, require_allow, AuthorizationServices, Caller};
 pub use store::{InMemoryPolicyStore, PolicyStore, SqlitePolicyStore};
 pub use subject::{AuthenticationContext, IdentityStatus, Subject, SubjectType};

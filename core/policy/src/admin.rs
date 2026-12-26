@@ -1,6 +1,6 @@
 //! Policy lifecycle administration.
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use hideeyesaw_domain::{
     EntityId, Labels, Metadata, Policy, PolicyEffect, PolicyKind, PolicyLifecycle, SchemaVersion,
 };
@@ -33,61 +33,158 @@ pub struct PolicyVersionDiff {
     pub changed_fields: Vec<String>,
 }
 
+/// Policy content supplied by an author. Identity, version, author and
+/// lifecycle are set by the engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyDraft {
+    /// Policy kind.
+    pub policy_type: PolicyKind,
+    /// Subject selector.
+    pub subject: String,
+    /// Action selector.
+    pub action: String,
+    /// Resource selector.
+    pub resource: String,
+    /// Effect.
+    pub effect: PolicyEffect,
+    /// Conditions.
+    #[serde(default)]
+    pub conditions: Map<String, Value>,
+    /// Priority.
+    #[serde(default)]
+    pub priority: u32,
+    /// Obligations.
+    #[serde(default)]
+    pub obligations: Vec<Value>,
+    /// Approval requirement.
+    #[serde(default)]
+    pub approval_requirement: Option<Value>,
+    /// Start of validity.
+    #[serde(default)]
+    pub valid_from: Option<DateTime<Utc>>,
+    /// End of validity.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    /// Reason.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl PolicyDraft {
+    /// Build version 1 of a draft policy with this content.
+    #[must_use]
+    pub fn into_policy(self, created_by: &str) -> Policy {
+        let now = Utc::now();
+        Policy {
+            id: EntityId::new_v7(),
+            entity_type: "policy".into(),
+            schema_version: SchemaVersion::v1(),
+            created_at: now,
+            updated_at: now,
+            lifecycle_state: PolicyLifecycle::Draft,
+            labels: Labels::default(),
+            metadata: Metadata::empty(),
+            policy_type: self.policy_type,
+            subject: self.subject,
+            action: self.action,
+            resource: self.resource,
+            effect: self.effect,
+            conditions: self.conditions,
+            priority: self.priority,
+            version: "1".into(),
+            created_by: created_by.into(),
+            obligations: self.obligations,
+            approval_requirement: self.approval_requirement,
+            valid_from: self.valid_from,
+            expires_at: self.expires_at,
+            reason: self.reason,
+        }
+    }
+}
+
 /// Create a draft policy (does not authorize until activated).
 ///
 /// # Errors
 /// Returns validation / store errors.
 pub fn create_policy(
     store: &dyn PolicyStore,
-    policy_type: PolicyKind,
-    subject: impl Into<String>,
-    action: impl Into<String>,
-    resource: impl Into<String>,
-    effect: PolicyEffect,
-    conditions: Map<String, Value>,
-    priority: u32,
-    created_by: impl Into<String>,
-    actor_type: SubjectType,
+    draft: PolicyDraft,
+    created_by: &str,
 ) -> Result<Policy, AuthError> {
-    if actor_type.is_ai_agent() {
-        // AI may propose via drafts only when explicitly allowed by caller; creating
-        // drafts is permitted, but activation is gated separately.
-    }
-    let now = Utc::now();
-    let created_by = created_by.into();
-    let policy = Policy {
-        id: EntityId::new_v7(),
-        entity_type: "policy".into(),
-        schema_version: SchemaVersion::v1(),
-        created_at: now,
-        updated_at: now,
-        lifecycle_state: PolicyLifecycle::Draft,
-        labels: Labels::default(),
-        metadata: Metadata::empty(),
-        policy_type,
-        subject: subject.into(),
-        action: action.into(),
-        resource: resource.into(),
-        effect,
-        conditions,
-        priority,
-        version: "1".into(),
-        created_by,
-        obligations: Vec::new(),
-        approval_requirement: None,
-        valid_from: None,
-        expires_at: None,
-        reason: None,
-    };
-    let report = validate_policy(&policy);
-    if !report.syntax_ok || !report.semantic_ok {
-        return Err(AuthError::Administration(format!(
-            "invalid policy: {}",
-            report.errors.join("; ")
-        )));
-    }
-    store.put(policy.clone())?;
+    let policy = draft.into_policy(created_by);
+    require_valid(&policy)?;
+    store.create(policy.clone())?;
     Ok(policy)
+}
+
+/// Replace the content of a draft, as a new version that needs a new review.
+///
+/// # Errors
+/// Returns when the policy is not a draft or the new content is invalid.
+pub fn revise_policy(
+    store: &dyn PolicyStore,
+    policy_id: &str,
+    draft: PolicyDraft,
+    editor: &str,
+) -> Result<Policy, AuthError> {
+    let content = draft.into_policy(editor);
+    store.update(policy_id, &mut |policy| {
+        if policy.lifecycle_state != PolicyLifecycle::Draft {
+            return Err(AuthError::Administration(
+                "only draft policies can be revised".into(),
+            ));
+        }
+        copy_content(policy, &content);
+        policy.policy_type = content.policy_type;
+        policy.created_by = editor.into();
+        policy.metadata = Metadata::empty();
+        bump_version(policy)?;
+        require_valid(policy)
+    })
+}
+
+fn copy_content(policy: &mut Policy, content: &Policy) {
+    policy.subject = content.subject.clone();
+    policy.action = content.action.clone();
+    policy.resource = content.resource.clone();
+    policy.effect = content.effect;
+    policy.conditions = content.conditions.clone();
+    policy.priority = content.priority;
+    policy.obligations = content.obligations.clone();
+    policy.approval_requirement = content.approval_requirement.clone();
+    policy.valid_from = content.valid_from;
+    policy.expires_at = content.expires_at;
+    policy.reason = content.reason.clone();
+}
+
+fn bump_version(policy: &mut Policy) -> Result<(), AuthError> {
+    let version: u64 = policy
+        .version
+        .parse()
+        .map_err(|_| AuthError::Administration("policy version is not a number".into()))?;
+    policy.version = version.saturating_add(1).to_string();
+    policy.updated_at = Utc::now();
+    Ok(())
+}
+
+fn require_valid(policy: &Policy) -> Result<(), AuthError> {
+    let report = validate_policy(policy);
+    if report.syntax_ok && report.semantic_ok {
+        return Ok(());
+    }
+    Err(AuthError::Administration(format!(
+        "invalid policy: {}",
+        report.errors.join("; ")
+    )))
+}
+
+fn set_metadata(policy: &mut Policy, key: &str, value: &str) -> Result<(), AuthError> {
+    let mut meta = policy.metadata.as_map().clone();
+    meta.insert(key.into(), Value::String(value.into()));
+    policy.metadata =
+        Metadata::from_map(meta).map_err(|err| AuthError::Administration(err.to_string()))?;
+    Ok(())
 }
 
 /// Validate policy syntax and semantics separately.
@@ -159,61 +256,59 @@ pub fn validate_policy(policy: &Policy) -> PolicyValidationReport {
     }
 }
 
-/// Mark policy reviewed (metadata only; remains draft until activated).
+/// Mark a draft reviewed by someone other than its author.
 ///
 /// # Errors
-/// Returns store errors.
+/// Returns when the policy is not a draft or the reviewer wrote it.
 pub fn review_policy(
     store: &dyn PolicyStore,
     policy_id: &str,
     reviewer: &str,
 ) -> Result<Policy, AuthError> {
-    let mut policy = store.get(policy_id)?;
-    if policy.lifecycle_state != PolicyLifecycle::Draft {
-        return Err(AuthError::Administration(
-            "only draft policies can be reviewed".into(),
-        ));
-    }
-    let mut meta = policy.metadata.as_map().clone();
-    meta.insert("reviewed_by".into(), Value::String(reviewer.into()));
-    policy.metadata =
-        Metadata::from_map(meta).map_err(|err| AuthError::Administration(err.to_string()))?;
-    policy.updated_at = Utc::now();
-    store.put(policy.clone())?;
-    Ok(policy)
+    store.update(policy_id, &mut |policy| {
+        if policy.lifecycle_state != PolicyLifecycle::Draft {
+            return Err(AuthError::Administration(
+                "only draft policies can be reviewed".into(),
+            ));
+        }
+        if policy.created_by == reviewer {
+            return Err(AuthError::Administration(
+                "a policy must be reviewed by someone other than its author".into(),
+            ));
+        }
+        set_metadata(policy, "reviewed_by", reviewer)?;
+        policy.updated_at = Utc::now();
+        Ok(())
+    })
 }
 
-/// Activate a draft policy. High-impact activations must be pre-authorized by caller.
+/// Whether the current draft content has been reviewed.
+#[must_use]
+pub fn is_reviewed(policy: &Policy) -> bool {
+    policy.metadata.as_map().contains_key("reviewed_by")
+}
+
+/// Activate a draft policy. Callers must authorize the actor first.
 ///
 /// # Errors
-/// Returns when invalid / AI self-affecting / wrong lifecycle.
+/// Returns when invalid, requested by an AI agent, or in the wrong lifecycle.
 pub fn activate_policy(
     store: &dyn PolicyStore,
     policy_id: &str,
     actor_id: &str,
     actor_type: SubjectType,
 ) -> Result<Policy, AuthError> {
-    let mut policy = store.get(policy_id)?;
-    reject_ai_self_affecting(&policy, actor_id, actor_type)?;
-    let report = validate_policy(&policy);
-    if !report.syntax_ok || !report.semantic_ok {
-        return Err(AuthError::Administration(format!(
-            "invalid policy rejected before activation: {}",
-            report.errors.join("; ")
-        )));
-    }
-    policy
-        .transition_to(
-            PolicyLifecycle::Active,
-            actor_id,
-            Some("activate_policy".into()),
-        )
-        .map_err(|err| AuthError::Administration(err.to_string()))?;
-    store.put(policy.clone())?;
-    Ok(policy)
+    transition(
+        store,
+        policy_id,
+        PolicyLifecycle::Active,
+        actor_id,
+        actor_type,
+        "activate_policy",
+    )
 }
 
-/// Suspend an active policy.
+/// Suspend an active policy. Callers must authorize the actor first.
 ///
 /// # Errors
 /// Returns administration errors.
@@ -223,20 +318,17 @@ pub fn suspend_policy(
     actor_id: &str,
     actor_type: SubjectType,
 ) -> Result<Policy, AuthError> {
-    let mut policy = store.get(policy_id)?;
-    reject_ai_self_affecting(&policy, actor_id, actor_type)?;
-    policy
-        .transition_to(
-            PolicyLifecycle::Suspended,
-            actor_id,
-            Some("suspend_policy".into()),
-        )
-        .map_err(|err| AuthError::Administration(err.to_string()))?;
-    store.put(policy.clone())?;
-    Ok(policy)
+    transition(
+        store,
+        policy_id,
+        PolicyLifecycle::Suspended,
+        actor_id,
+        actor_type,
+        "suspend_policy",
+    )
 }
 
-/// Revoke a policy.
+/// Revoke a policy. Callers must authorize the actor first.
 ///
 /// # Errors
 /// Returns administration errors.
@@ -246,25 +338,17 @@ pub fn revoke_policy(
     actor_id: &str,
     actor_type: SubjectType,
 ) -> Result<Policy, AuthError> {
-    let mut policy = store.get(policy_id)?;
-    reject_ai_self_affecting(&policy, actor_id, actor_type)?;
-    let target = match policy.lifecycle_state {
-        PolicyLifecycle::Active | PolicyLifecycle::Suspended => PolicyLifecycle::Revoked,
-        other => {
-            return Err(AuthError::Administration(format!(
-                "cannot revoke from {}",
-                other.as_str()
-            )));
-        }
-    };
-    policy
-        .transition_to(target, actor_id, Some("revoke_policy".into()))
-        .map_err(|err| AuthError::Administration(err.to_string()))?;
-    store.put(policy.clone())?;
-    Ok(policy)
+    transition(
+        store,
+        policy_id,
+        PolicyLifecycle::Revoked,
+        actor_id,
+        actor_type,
+        "revoke_policy",
+    )
 }
 
-/// Archive an expired or revoked policy.
+/// Archive an expired or revoked policy. Callers must authorize the actor first.
 ///
 /// # Errors
 /// Returns administration errors.
@@ -272,17 +356,36 @@ pub fn archive_policy(
     store: &dyn PolicyStore,
     policy_id: &str,
     actor_id: &str,
+    actor_type: SubjectType,
 ) -> Result<Policy, AuthError> {
-    let mut policy = store.get(policy_id)?;
-    policy
-        .transition_to(
-            PolicyLifecycle::Archived,
-            actor_id,
-            Some("archive_policy".into()),
-        )
-        .map_err(|err| AuthError::Administration(err.to_string()))?;
-    store.put(policy.clone())?;
-    Ok(policy)
+    transition(
+        store,
+        policy_id,
+        PolicyLifecycle::Archived,
+        actor_id,
+        actor_type,
+        "archive_policy",
+    )
+}
+
+fn transition(
+    store: &dyn PolicyStore,
+    policy_id: &str,
+    target: PolicyLifecycle,
+    actor_id: &str,
+    actor_type: SubjectType,
+    reason: &str,
+) -> Result<Policy, AuthError> {
+    reject_ai(actor_type)?;
+    store.update(policy_id, &mut |policy| {
+        if target == PolicyLifecycle::Active {
+            require_valid(policy)?;
+        }
+        policy
+            .transition_to(target, actor_id, Some(reason.into()))
+            .map(|_| ())
+            .map_err(|err| AuthError::Administration(err.to_string()))
+    })
 }
 
 /// Compare two policy documents.
@@ -323,70 +426,50 @@ pub fn compare_policy_versions(left: &Policy, right: &Policy) -> PolicyVersionDi
     }
 }
 
-/// Explicit rollback: store a new version restoring prior selectors/effect.
+/// Restore the content of an earlier stored version, as a new version.
 ///
 /// # Errors
-/// Returns store errors.
+/// Returns when that version was never stored or no longer validates.
 pub fn rollback_policy_version(
     store: &dyn PolicyStore,
     policy_id: &str,
-    prior: &Policy,
+    version: &str,
     actor_id: &str,
     actor_type: SubjectType,
 ) -> Result<Policy, AuthError> {
-    let mut current = store.get(policy_id)?;
-    reject_ai_self_affecting(&current, actor_id, actor_type)?;
-    if current.id != prior.id {
-        return Err(AuthError::Administration(
-            "rollback prior policy id mismatch".into(),
-        ));
-    }
-    current.subject = prior.subject.clone();
-    current.action = prior.action.clone();
-    current.resource = prior.resource.clone();
-    current.effect = prior.effect;
-    current.conditions = prior.conditions.clone();
-    current.priority = prior.priority;
-    current.obligations = prior.obligations.clone();
-    current.approval_requirement = prior.approval_requirement.clone();
-    current.valid_from = prior.valid_from;
-    current.expires_at = prior.expires_at;
-    current.reason = prior.reason.clone();
-    // Bump version string explicitly.
-    let next = current
-        .version
-        .parse::<u64>()
-        .unwrap_or(1)
-        .saturating_add(1);
-    current.version = next.to_string();
-    current.updated_at = Utc::now();
-    let mut meta = current.metadata.as_map().clone();
-    meta.insert("rollback_of".into(), Value::String(prior.version.clone()));
-    meta.insert("rollback_by".into(), Value::String(actor_id.into()));
-    current.metadata =
-        Metadata::from_map(meta).map_err(|err| AuthError::Administration(err.to_string()))?;
-    store.put(current.clone())?;
-    Ok(current)
+    reject_ai(actor_type)?;
+    let prior = stored_version(store, policy_id, version)?;
+    store.update(policy_id, &mut |policy| {
+        copy_content(policy, &prior);
+        bump_version(policy)?;
+        set_metadata(policy, "rollback_of", version)?;
+        set_metadata(policy, "rollback_by", actor_id)?;
+        require_valid(policy)
+    })
 }
 
-fn reject_ai_self_affecting(
-    policy: &Policy,
-    actor_id: &str,
-    actor_type: SubjectType,
-) -> Result<(), AuthError> {
-    if !actor_type.is_ai_agent() {
-        return Ok(());
-    }
-    let affects_self = policy.subject.contains(actor_id)
-        || policy.subject.contains("ai_agent")
-        || policy.resource.contains(actor_id);
-    if affects_self {
+/// Latest stored revision of a policy version.
+///
+/// # Errors
+/// Returns when the version was never stored.
+pub fn stored_version(
+    store: &dyn PolicyStore,
+    policy_id: &str,
+    version: &str,
+) -> Result<Policy, AuthError> {
+    store
+        .history(policy_id)?
+        .into_iter()
+        .rev()
+        .find(|policy| policy.version == version)
+        .ok_or_else(|| AuthError::Administration(format!("no stored version {version}")))
+}
+
+fn reject_ai(actor_type: SubjectType) -> Result<(), AuthError> {
+    if actor_type.is_ai_agent() {
         return Err(AuthError::AiBoundary(
-            "AI agent cannot activate or revoke policies affecting itself".into(),
+            "AI agent cannot change policies in force".into(),
         ));
     }
-    // Fortress: AI may not activate/revoke policies in general for self-permission paths.
-    Err(AuthError::AiBoundary(
-        "AI agent cannot activate or revoke policies".into(),
-    ))
+    Ok(())
 }

@@ -2,9 +2,10 @@
 
 use crate::encryption::EncryptionConfig;
 use crate::error::VaultError;
-use crate::types::{ActorType, ChainEventType, CommandResult};
+use crate::types::{ChainEventType, CommandResult};
 use crate::vault::{command_result, IngestRequest, Vault};
 use hideeyesaw_domain::{EntityId, Sha256Hex};
+use hideeyesaw_policy::Caller;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -17,9 +18,14 @@ pub enum VaultCommand {
     InitializeVault {
         /// Root path.
         root: PathBuf,
+        /// First administrators; at least two different people.
+        administrators: Vec<String>,
     },
     /// Configure encryption.
     ConfigureEncryption {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Replacement config (no secrets).
         config: EncryptionConfig,
     },
@@ -34,31 +40,45 @@ pub enum VaultCommand {
     VerifyArtifact {
         /// Artifact id.
         artifact_id: EntityId,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
     },
     /// Inspect artifact metadata.
     InspectArtifact {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Artifact id.
         artifact_id: EntityId,
     },
     /// List artifacts.
-    ListArtifacts,
+    ListArtifacts {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
     /// List duplicates.
-    ListDuplicates,
+    ListDuplicates {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
     /// Retrieve artifact (returns size + digest only in JSON; content omitted from logs).
     RetrieveArtifact {
         /// Artifact id.
         artifact_id: EntityId,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
     },
     /// Export artifact.
     ExportArtifact {
         /// Artifact id.
         artifact_id: EntityId,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Justification.
         justification: String,
         /// Relative destination under exports/.
@@ -66,6 +86,9 @@ pub enum VaultCommand {
     },
     /// Validate chain.
     ValidateChain {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Artifact id.
         artifact_id: EntityId,
     },
@@ -73,32 +96,41 @@ pub enum VaultCommand {
     ArchiveArtifact {
         /// Artifact id.
         artifact_id: EntityId,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
     },
     /// Validate vault.
-    ValidateVault,
+    ValidateVault {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
     /// Repair incomplete ingest.
     RepairIncompleteIngest {
         /// Incomplete ingest id.
         incomplete_id: EntityId,
-        /// Actor.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Action: discard | report.
         action: String,
     },
     /// Inspect vault.
-    InspectVault,
+    InspectVault {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
     /// Create chain event.
     CreateChainEvent {
         /// Event type string.
         event_type: String,
         /// Artifact id.
         artifact_id: Option<EntityId>,
-        /// Actor type.
-        actor_type: ActorType,
-        /// Actor id.
-        actor_id: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Reason.
         reason: String,
     },
@@ -121,15 +153,15 @@ fn command_name(command: &VaultCommand) -> &'static str {
         VaultCommand::IngestArtifact { .. } => "ingest_artifact",
         VaultCommand::VerifyArtifact { .. } => "verify_artifact",
         VaultCommand::InspectArtifact { .. } => "inspect_artifact",
-        VaultCommand::ListArtifacts => "list_artifacts",
-        VaultCommand::ListDuplicates => "list_duplicates",
+        VaultCommand::ListArtifacts { .. } => "list_artifacts",
+        VaultCommand::ListDuplicates { .. } => "list_duplicates",
         VaultCommand::RetrieveArtifact { .. } => "retrieve_artifact",
         VaultCommand::ExportArtifact { .. } => "export_artifact",
         VaultCommand::ValidateChain { .. } => "validate_chain",
         VaultCommand::ArchiveArtifact { .. } => "archive_artifact",
-        VaultCommand::ValidateVault => "validate_vault",
+        VaultCommand::ValidateVault { .. } => "validate_vault",
         VaultCommand::RepairIncompleteIngest { .. } => "repair_incomplete_ingest",
-        VaultCommand::InspectVault => "inspect_vault",
+        VaultCommand::InspectVault { .. } => "inspect_vault",
         VaultCommand::CreateChainEvent { .. } => "create_chain_event",
     }
 }
@@ -139,8 +171,8 @@ fn dispatch(vault: &mut Vault, command: VaultCommand) -> Result<serde_json::Valu
         VaultCommand::InitializeVault { .. } => Err(VaultError::Validation(
             "initialize_vault must be called via Vault::initialize_vault".into(),
         )),
-        VaultCommand::ConfigureEncryption { config } => {
-            vault.configure_encryption(config)?;
+        VaultCommand::ConfigureEncryption { caller, config } => {
+            vault.configure_encryption(config, caller)?;
             Ok(json!({"status":"configured"}))
         }
         VaultCommand::IngestArtifact {
@@ -153,32 +185,35 @@ fn dispatch(vault: &mut Vault, command: VaultCommand) -> Result<serde_json::Valu
         }
         VaultCommand::VerifyArtifact {
             artifact_id,
-            actor_id,
+            caller,
         } => {
-            let result = vault.verify_artifact(artifact_id, &actor_id)?;
+            let result = vault.verify_artifact(artifact_id, caller)?;
             Ok(serde_json::to_value(result)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
-        VaultCommand::InspectArtifact { artifact_id } => {
-            let artifact = vault.retrieve_metadata(artifact_id)?;
+        VaultCommand::InspectArtifact {
+            caller,
+            artifact_id,
+        } => {
+            let artifact = vault.retrieve_metadata(artifact_id, caller)?;
             Ok(serde_json::to_value(artifact)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
-        VaultCommand::ListArtifacts => {
-            let list = vault.list_artifacts()?;
+        VaultCommand::ListArtifacts { caller } => {
+            let list = vault.list_artifacts(caller)?;
             Ok(serde_json::to_value(list)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
-        VaultCommand::ListDuplicates => {
-            let list = vault.list_duplicates()?;
+        VaultCommand::ListDuplicates { caller } => {
+            let list = vault.list_duplicates(caller)?;
             Ok(serde_json::to_value(list)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
         VaultCommand::RetrieveArtifact {
             artifact_id,
-            actor_id,
+            caller,
         } => {
-            let bytes = vault.retrieve_artifact(artifact_id, &actor_id)?;
+            let bytes = vault.retrieve_artifact(artifact_id, caller)?;
             Ok(json!({
                 "artifact_id": artifact_id.to_string(),
                 "size_bytes": bytes.len(),
@@ -188,52 +223,53 @@ fn dispatch(vault: &mut Vault, command: VaultCommand) -> Result<serde_json::Valu
         }
         VaultCommand::ExportArtifact {
             artifact_id,
-            actor_id,
+            caller,
             justification,
             dest_relative,
         } => {
             let path =
-                vault.export_evidence(artifact_id, &actor_id, &justification, &dest_relative)?;
+                vault.export_evidence(artifact_id, caller, &justification, &dest_relative)?;
             Ok(json!({"export_path": path.display().to_string()}))
         }
-        VaultCommand::ValidateChain { artifact_id } => {
-            let report = vault.validate_chain(artifact_id)?;
+        VaultCommand::ValidateChain {
+            caller,
+            artifact_id,
+        } => {
+            let report = vault.validate_chain(artifact_id, caller)?;
             Ok(serde_json::to_value(report)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
         VaultCommand::ArchiveArtifact {
             artifact_id,
-            actor_id,
+            caller,
         } => {
-            let artifact = vault.archive_artifact(artifact_id, &actor_id)?;
+            let artifact = vault.archive_artifact(artifact_id, caller)?;
             Ok(serde_json::to_value(artifact)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
-        VaultCommand::ValidateVault => vault.validate_vault(),
+        VaultCommand::ValidateVault { caller } => vault.validate_vault(caller),
         VaultCommand::RepairIncompleteIngest {
             incomplete_id,
-            actor_id,
+            caller,
             action,
-        } => vault.repair_incomplete_ingest(incomplete_id, &actor_id, &action),
-        VaultCommand::InspectVault => {
-            let inspection = vault.inspect_vault()?;
+        } => vault.repair_incomplete_ingest(incomplete_id, caller, &action),
+        VaultCommand::InspectVault { caller } => {
+            let inspection = vault.inspect_vault(caller)?;
             Ok(serde_json::to_value(inspection)
                 .map_err(|err| VaultError::Serialization(err.to_string()))?)
         }
         VaultCommand::CreateChainEvent {
             event_type,
             artifact_id,
-            actor_type,
-            actor_id,
+            caller,
             reason,
         } => {
             let event_type = parse_event_type(&event_type)?;
             let event = vault.create_chain_event(
+                caller,
                 event_type,
                 artifact_id,
                 None,
-                actor_type,
-                &actor_id,
                 &reason,
                 None,
                 None,

@@ -47,6 +47,9 @@ pub enum AuthError {
     /// Authorization denied (server-side enforcement).
     #[error("unauthorized: {0}")]
     Unauthorized(String),
+    /// Human approval is needed; carries the approval id to decide.
+    #[error("human approval required: {0}")]
+    ApprovalRequired(String),
     /// Serialization / hashing failure.
     #[error("serialization error: {0}")]
     Serialization(String),
@@ -76,6 +79,7 @@ impl AuthError {
             Self::Administration(_) => "policy.administration_error",
             Self::AiBoundary(_) => "policy.ai_boundary",
             Self::Unauthorized(_) => "policy.unauthorized",
+            Self::ApprovalRequired(_) => "policy.approval_required",
             Self::Serialization(_) => "policy.serialization",
             Self::StaleContext(_) => "policy.stale_context",
             Self::BypassAttempt(_) => "policy.bypass_attempt",

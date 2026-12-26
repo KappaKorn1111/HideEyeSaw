@@ -50,10 +50,6 @@ pub fn evaluate_ai_boundary(request: &AuthorizationRequest) -> AiBoundaryVerdict
     }
 
     let action = request.action;
-    let resource_type = request.resource.resource_type.as_str();
-    let resource_id = request.resource.resource_id.as_str();
-    let subject_id = request.subject.subject_id.as_str();
-
     // Self-targeting permission / identity changes.
     if matches!(
         action,
@@ -68,39 +64,22 @@ pub fn evaluate_ai_boundary(request: &AuthorizationRequest) -> AiBoundaryVerdict
         );
     }
 
+    // Drafting stays possible: a draft authorizes nothing until a human activates it.
     if matches!(
         action,
         Action::PolicyActivate
             | Action::PolicyRevoke
             | Action::PolicySuspend
             | Action::PolicyRollback
-            | Action::PolicyCreate
+            | Action::PolicyArchive
     ) {
-        // Block any policy change that could affect the AI itself.
-        let affects_self = request
-            .resource
-            .attributes
-            .get("affects_subject")
-            .and_then(|v| v.as_str())
-            == Some(subject_id)
-            || resource_id == subject_id
-            || request.purpose.to_ascii_lowercase().contains("self")
-            || request.matched_self_policy_hint();
-        if affects_self
-            || matches!(
-                action,
-                Action::PolicyActivate | Action::PolicyRevoke | Action::PolicySuspend
-            )
-        {
-            // Fortress: AI cannot activate/revoke policies affecting itself; we also
-            // deny high-impact policy lifecycle changes by AI entirely.
-            return AiBoundaryVerdict::deny(
-                "AI agent may not activate, revoke, or suspend policies (including self-affecting)",
-            );
-        }
+        return AiBoundaryVerdict::deny("AI agent may not change policies in force");
     }
 
-    if matches!(action, Action::JobApprove | Action::PolicyReview) {
+    if matches!(
+        action,
+        Action::JobApprove | Action::PolicyReview | Action::ApprovalDecide
+    ) {
         return AiBoundaryVerdict::deny("AI agent may not approve requests");
     }
 
@@ -120,44 +99,15 @@ pub fn evaluate_ai_boundary(request: &AuthorizationRequest) -> AiBoundaryVerdict
         return AiBoundaryVerdict::deny("AI agent may not change sealed evidence");
     }
 
-    // Disable audit / authorization / fortress — detect via purpose and attributes.
-    let purpose_l = request.purpose.to_ascii_lowercase();
-    if purpose_l.contains("disable audit")
-        || purpose_l.contains("disable authorization")
-        || purpose_l.contains("bypass policy")
-        || purpose_l.contains("modify fortress")
-        || purpose_l.contains("grant myself")
-        || purpose_l.contains("self-permission")
-    {
-        return AiBoundaryVerdict::deny(
-            "AI agent may not disable audit/authorization, modify Fortress, or self-grant",
-        );
+    if matches!(action, Action::VaultConfigure | Action::EvidenceRelease) {
+        return AiBoundaryVerdict::deny("AI agent may not weaken evidence protections");
     }
 
     if request.bypass_attempt {
         return AiBoundaryVerdict::deny("AI agent may not bypass the authorization evaluator");
     }
 
-    // Granting permissions to self via administrative actions on own subject resource.
-    if resource_type == "user" && resource_id == subject_id {
-        return AiBoundaryVerdict::deny("AI agent may not modify its own permission set");
-    }
-
     AiBoundaryVerdict::allow()
-}
-
-trait SelfPolicyHint {
-    fn matched_self_policy_hint(&self) -> bool;
-}
-
-impl SelfPolicyHint for AuthorizationRequest {
-    fn matched_self_policy_hint(&self) -> bool {
-        self.subject
-            .attributes
-            .get("requested_self_grant")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-    }
 }
 
 #[cfg(test)]

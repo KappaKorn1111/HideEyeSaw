@@ -7,11 +7,12 @@ use hideeyesaw_domain::{
     EvidenceLocation, EvidenceType, LocationKind, Metadata, Observation, Provenance, SchemaVersion,
     Sha256Hex, EVIDENCE_TYPE,
 };
+use hideeyesaw_policy::{AuthError, Caller, EnforcementPoint, SubjectType};
 use hideeyesaw_vault::path_safety::{normalize_relative, reject_symlink_escape};
 use hideeyesaw_vault::{
-    redact_source_reference, ActorType, DuplicateState, EncryptionConfig, EncryptionMode,
-    IntegrityStatus, KeyMaterial, MemoryKeyProvider, TimestampQuality, UnavailableKeyProvider,
-    Vault, VaultCommand, VaultError, VaultLifecycle,
+    redact_source_reference, DuplicateState, EncryptionConfig, EncryptionMode, IntegrityStatus,
+    KeyMaterial, MemoryKeyProvider, TimestampQuality, UnavailableKeyProvider, Vault, VaultCommand,
+    VaultError, VaultLifecycle,
 };
 use std::fs;
 use std::sync::Arc;
@@ -42,10 +43,114 @@ fn req(name: &str, bytes: &[u8]) -> hideeyesaw_vault::IngestRequest {
         acquisition_tool: "integration-test".into(),
         acquisition_tool_version: "0.1.0".into(),
         acquisition_host_reference: "ci-host".into(),
-        actor_id: "tester".into(),
-        actor_type: ActorType::Human,
+        caller: "tester".into(),
         notes: None,
         labels: Default::default(),
+    }
+}
+
+const AT: EnforcementPoint = EnforcementPoint::Service;
+
+/// Register a subject and give it roles and a case, approved by the second
+/// administrator.
+fn enroll(vault: &Vault, id: &str, kind: SubjectType, roles: &[&str], case: &str) {
+    let auth = vault.authorization();
+    let roles: Vec<String> = roles.iter().map(ToString::to_string).collect();
+    let cases = [case.to_string()];
+    auth.register_subject(&"admin-a".into(), id, kind, AT)
+        .unwrap();
+    let Err(AuthError::ApprovalRequired(approval)) =
+        auth.grant(&"admin-a".into(), id, &roles, &cases, AT)
+    else {
+        panic!("granting access must need approval");
+    };
+    auth.approve(&"admin-b".into(), &approval, "enrolment", AT)
+        .unwrap();
+    auth.grant(
+        &Caller::with_approval("admin-a", approval),
+        id,
+        &roles,
+        &cases,
+        AT,
+    )
+    .unwrap();
+}
+
+fn staff(vault: &Vault) {
+    vault
+        .authorization()
+        .bootstrap(&["admin-a".into(), "admin-b".into()])
+        .unwrap();
+    let human = SubjectType::HumanUser;
+    enroll(
+        vault,
+        "tester",
+        human,
+        &["analyst", "custodian"],
+        "lab-synthetic",
+    );
+    enroll(vault, "reviewer", human, &["reviewer"], "lab-synthetic");
+}
+
+/// Take the approval a refused operation asked for, have `approver` approve it,
+/// and return the caller for the second attempt.
+fn approved_by<T>(
+    vault: &Vault,
+    approver: &str,
+    actor: &str,
+    refused: Result<T, VaultError>,
+) -> Caller {
+    let Err(VaultError::ApprovalRequired(approval)) = refused else {
+        panic!("operation must need approval");
+    };
+    vault
+        .authorization()
+        .approve(&approver.into(), &approval, "checked", AT)
+        .unwrap();
+    Caller::with_approval(actor, approval)
+}
+
+fn sample_evidence(artifact: &hideeyesaw_domain::Artifact) -> Evidence {
+    let ts = chrono::Utc::now();
+    Evidence {
+        id: EntityId::new_v7(),
+        entity_type: EVIDENCE_TYPE.into(),
+        schema_version: SchemaVersion::v1(),
+        created_at: ts,
+        updated_at: ts,
+        lifecycle_state: EvidenceLifecycle::Reviewed,
+        labels: Default::default(),
+        metadata: Metadata::empty(),
+        artifact_id: artifact.id,
+        evidence_type: EvidenceType::FileObservation,
+        location: EvidenceLocation {
+            kind: LocationKind::Path,
+            value: "seal.txt".into(),
+        },
+        observed_at: ts,
+        observation: Observation {
+            summary: "synthetic".into(),
+            derived: false,
+            details: None,
+        },
+        provenance: Provenance {
+            source: "fixtures/seal.txt".into(),
+            method: "fixture-load".into(),
+            recorded_at: ts,
+            actor_id: Some("tester".into()),
+            notes: None,
+        },
+        confidence: Confidence::new(0.9).unwrap(),
+        case_id: None,
+        related_entity_ids: None,
+        source_record_id: None,
+        content_digest: Some(artifact.sha256.clone()),
+        redaction_status: None,
+        supersedes_id: None,
+        correction_reason: None,
+        sealed_at: None,
+        sealed_record_hash: None,
+        previous_seal_hash: None,
     }
 }
 
@@ -59,13 +164,14 @@ fn open_vault() -> (tempfile::TempDir, Vault) {
         4 * 1024 * 1024,
     )
     .unwrap();
+    staff(&vault);
     (dir, vault)
 }
 
 #[test]
 fn initializes_and_inspects() {
     let (_dir, vault) = open_vault();
-    let inspection = vault.inspect_vault().unwrap();
+    let inspection = vault.inspect_vault("admin-a").unwrap();
     assert!(inspection.initialized);
     assert_eq!(inspection.artifact_count, 0);
     assert_eq!(inspection.encryption_mode, EncryptionMode::Required);
@@ -94,8 +200,11 @@ fn successful_ingest_verify_retrieve_export() {
     )
     .contains("synthetic-evidence-abc"));
 
+    let id = result.artifact.id;
+    let refused = vault.export_evidence(id, "tester", "lab review", "pkg-1.bin");
+    let caller = approved_by(&vault, "reviewer", "tester", refused);
     let export = vault
-        .export_evidence(result.artifact.id, "tester", "lab review", "pkg-1.bin")
+        .export_evidence(id, caller, "lab review", "pkg-1.bin")
         .unwrap();
     assert!(export.is_file());
 }
@@ -131,7 +240,7 @@ fn duplicate_detection_matrix() {
     assert_eq!(second.duplicate_state, DuplicateState::ExactDuplicate);
     assert_eq!(second.canonical_artifact_id, Some(first.artifact.id));
     assert!(!second.content_stored);
-    assert_eq!(vault.inspect_vault().unwrap().blob_count, 1);
+    assert_eq!(vault.inspect_vault("admin-a").unwrap().blob_count, 1);
 
     // Different sources / times still auditable.
     let mut third_req = req("three.txt", content);
@@ -139,9 +248,9 @@ fn duplicate_detection_matrix() {
     third_req.acquired_at = Some(chrono::Utc::now());
     let third = vault.ingest_artifact(&third_req, content).unwrap();
     assert_eq!(third.duplicate_state, DuplicateState::ExactDuplicate);
-    let dups = vault.list_duplicates().unwrap();
+    let dups = vault.list_duplicates("tester").unwrap();
     assert!(dups.len() >= 2);
-    let chain = vault.validate_chain(third.artifact.id).unwrap();
+    let chain = vault.validate_chain(third.artifact.id, "tester").unwrap();
     assert!(chain.valid);
 
     // Same filename, different content → unique.
@@ -150,7 +259,7 @@ fn duplicate_detection_matrix() {
         .ingest_artifact(&req("one.txt", other), other)
         .unwrap();
     assert_eq!(fourth.duplicate_state, DuplicateState::Unique);
-    assert_eq!(vault.inspect_vault().unwrap().blob_count, 2);
+    assert_eq!(vault.inspect_vault("admin-a").unwrap().blob_count, 2);
 }
 
 #[test]
@@ -162,7 +271,7 @@ fn hash_size_conflict_is_anomaly() {
         .unwrap();
     // Cannot naturally create same hash different size; simulate via metadata conflict check API.
     let digest = Sha256Hex::hash_bytes(content);
-    let conflict = vault.locate_duplicate(&digest).unwrap();
+    let conflict = vault.locate_duplicate(&digest, "tester").unwrap();
     assert!(
         conflict.is_empty()
             || conflict
@@ -178,15 +287,21 @@ fn chain_validation_and_break_detection() {
     let ingested = vault
         .ingest_artifact(&req("chain.txt", content), content)
         .unwrap();
-    let report = vault.validate_chain(ingested.artifact.id).unwrap();
+    let report = vault
+        .validate_chain(ingested.artifact.id, "tester")
+        .unwrap();
     assert!(report.valid);
     assert!(vault
-        .identify_break(ingested.artifact.id)
+        .identify_break(ingested.artifact.id, "tester")
         .unwrap()
         .is_none());
-    let exported = vault.export_chain_report(ingested.artifact.id).unwrap();
+    let exported = vault
+        .export_chain_report(ingested.artifact.id, "tester")
+        .unwrap();
     assert!(exported.get("validation").is_some());
-    let index = vault.rebuild_read_only_index(ingested.artifact.id).unwrap();
+    let index = vault
+        .rebuild_read_only_index(ingested.artifact.id, "tester")
+        .unwrap();
     assert!(!index.is_empty());
 }
 
@@ -203,6 +318,7 @@ fn encryption_wrong_key_and_unavailable_provider() {
         1024 * 1024,
     )
     .unwrap();
+    staff(&vault);
     let content = b"encrypted-payload";
     let ingested = vault
         .ingest_artifact(&req("e.txt", content), content)
@@ -242,7 +358,12 @@ fn encryption_wrong_key_and_unavailable_provider() {
 fn encryption_downgrade_prevented_and_fixture_mode_blocked_in_production() {
     let (_dir, mut vault) = open_vault();
     let mut next = EncryptionConfig::synthetic_fixture_plaintext();
-    assert!(vault.configure_encryption(next.clone()).is_err());
+    let refused = vault.configure_encryption(next.clone(), "admin-a");
+    let caller = approved_by(&vault, "admin-b", "admin-a", refused);
+    assert!(matches!(
+        vault.configure_encryption(next.clone(), caller),
+        Err(VaultError::EncryptionDowngrade(_))
+    ));
     next.production = true;
     assert!(next.validate().is_err());
 }
@@ -257,49 +378,11 @@ fn sealing_and_archive_lifecycle() {
     vault
         .verify_artifact(ingested.artifact.id, "tester")
         .unwrap();
-    let ts = chrono::Utc::now();
-    let evidence = Evidence {
-        id: EntityId::new_v7(),
-        entity_type: EVIDENCE_TYPE.into(),
-        schema_version: SchemaVersion::v1(),
-        created_at: ts,
-        updated_at: ts,
-        lifecycle_state: EvidenceLifecycle::Reviewed,
-        labels: Default::default(),
-        metadata: Metadata::empty(),
-        artifact_id: ingested.artifact.id,
-        evidence_type: EvidenceType::FileObservation,
-        location: EvidenceLocation {
-            kind: LocationKind::Path,
-            value: "seal.txt".into(),
-        },
-        observed_at: ts,
-        observation: Observation {
-            summary: "synthetic".into(),
-            derived: false,
-            details: None,
-        },
-        provenance: Provenance {
-            source: "fixtures/seal.txt".into(),
-            method: "fixture-load".into(),
-            recorded_at: ts,
-            actor_id: Some("tester".into()),
-            notes: None,
-        },
-        confidence: Confidence::new(0.9).unwrap(),
-        case_id: None,
-        related_entity_ids: None,
-        source_record_id: None,
-        content_digest: Some(ingested.artifact.sha256.clone()),
-        redaction_status: None,
-        supersedes_id: None,
-        correction_reason: None,
-        sealed_at: None,
-        sealed_record_hash: None,
-        previous_seal_hash: None,
-    };
-    vault.store_evidence(&evidence).unwrap();
-    let sealed = vault.seal_evidence(evidence, "tester").unwrap();
+    let evidence = sample_evidence(&ingested.artifact);
+    vault.store_evidence(&evidence, "tester").unwrap();
+    let refused = vault.seal_evidence(evidence.clone(), "tester");
+    let caller = approved_by(&vault, "reviewer", "tester", refused);
+    let sealed = vault.seal_evidence(evidence, caller).unwrap();
     assert_eq!(sealed.lifecycle_state, EvidenceLifecycle::Sealed);
     let archived = vault
         .archive_artifact(ingested.artifact.id, "tester")
@@ -317,14 +400,20 @@ fn recovery_reports_incomplete_without_guessing() {
     let mut bad = req("fail.txt", content);
     bad.sha256 = Sha256Hex::hash_bytes(b"nope");
     let _ = vault.ingest_artifact(&bad, content);
-    let report = vault.validate_vault().unwrap();
+    let report = vault.validate_vault("admin-a").unwrap();
     assert!(report.get("ok").is_some());
     // Failed ingests are marked failed, not left incomplete.
-    assert_eq!(vault.inspect_vault().unwrap().incomplete_ingest_count, 0);
+    assert_eq!(
+        vault
+            .inspect_vault("admin-a")
+            .unwrap()
+            .incomplete_ingest_count,
+        0
+    );
     // Explicit repair on unknown id fails closed without inventing metadata.
     let missing = EntityId::new_v7();
     assert!(vault
-        .repair_incomplete_ingest(missing, "tester", "report")
+        .repair_incomplete_ingest(missing, "admin-a", "report")
         .is_err());
 }
 
@@ -372,7 +461,7 @@ fn interrupted_duplicate_does_not_double_store() {
     let _ = vault
         .ingest_artifact(&req("b.bin", content), content)
         .unwrap();
-    assert_eq!(vault.inspect_vault().unwrap().blob_count, 1);
+    assert_eq!(vault.inspect_vault("admin-a").unwrap().blob_count, 1);
 }
 
 #[test]
@@ -382,7 +471,7 @@ fn concurrent_duplicate_ingestion() {
     let root = dir.path().join("vault");
     let key = KeyMaterial::random();
     let provider = Arc::new(MemoryKeyProvider::new("concurrent-key", key, 1));
-    let _vault = Vault::initialize_vault(
+    let vault = Vault::initialize_vault(
         &root,
         EncryptionConfig::production_required("concurrent-key", "memory"),
         provider.clone(),
@@ -390,6 +479,7 @@ fn concurrent_duplicate_ingestion() {
         1024 * 1024,
     )
     .unwrap();
+    staff(&vault);
     let content = b"concurrent-dup";
     let mut handles = Vec::new();
     for i in 0..4 {
@@ -414,5 +504,5 @@ fn concurrent_duplicate_ingestion() {
     assert_eq!(unique, 1);
     assert_eq!(dups, 3);
     let vault = Vault::open(&root, provider, AuditLog::new(), 1024 * 1024).unwrap();
-    assert_eq!(vault.inspect_vault().unwrap().blob_count, 1);
+    assert_eq!(vault.inspect_vault("admin-a").unwrap().blob_count, 1);
 }

@@ -1,20 +1,14 @@
 //! Typed policy engine commands with machine-readable JSON output.
 
-use chrono::Utc;
-use hideeyesaw_domain::{Policy, PolicyEffect, PolicyKind, PolicyLifecycle};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-use crate::admin::{
-    activate_policy, archive_policy, compare_policy_versions, create_policy, review_policy,
-    revoke_policy, rollback_policy_version, suspend_policy, validate_policy,
-};
-use crate::approval::ApprovalStore;
-use crate::decision_log::{DecisionLog, DecisionQuery, EnforcementPoint};
+use crate::action::Action;
+use crate::admin::{compare_policy_versions, stored_version, validate_policy, PolicyDraft};
+use crate::decision_log::{DecisionQuery, EnforcementPoint};
 use crate::error::AuthError;
-use crate::evaluator::AuthorizationEvaluator;
 use crate::request::AuthorizationRequest;
-use crate::store::{InMemoryPolicyStore, PolicyStore};
+use crate::services::{AuthorizationServices, Caller};
 use crate::subject::SubjectType;
 
 /// Command result envelope.
@@ -30,493 +24,415 @@ pub struct CommandResult {
     pub error: Option<Value>,
 }
 
-impl CommandResult {
-    fn ok(command: &str, result: Value) -> Self {
-        Self {
-            ok: true,
-            command: command.into(),
-            result,
-            error: None,
-        }
-    }
-
-    fn err(command: &str, err: AuthError) -> Self {
-        Self {
-            ok: false,
-            command: command.into(),
-            result: Value::Null,
-            error: Some(err.to_structured()),
-        }
-    }
-}
-
-/// Policy engine commands.
+/// Policy engine commands. Each one names its caller and is authorized, except
+/// `bootstrap` (first use only) and the stateless `validate_policy` and
+/// `list_actions`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
 pub enum PolicyCommand {
-    /// Evaluate an authorization request.
-    Evaluate {
-        /// Request.
-        request: AuthorizationRequest,
-        /// Enforcement point string.
-        #[serde(default = "default_enforcement")]
-        enforcement_point: String,
+    /// Create the first administrators and baseline policies.
+    Bootstrap {
+        /// At least two human administrators.
+        administrators: Vec<String>,
     },
-    /// Simulate without logging.
-    Simulate {
-        /// Request.
-        request: AuthorizationRequest,
+    /// Register a subject with no access.
+    RegisterSubject {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// New subject id.
+        subject_id: String,
+        /// Subject type.
+        subject_type: SubjectType,
     },
-    /// Create draft policy.
-    CreatePolicy {
-        /// Policy kind string.
-        policy_type: String,
-        /// Subject selector.
-        subject: String,
-        /// Action selector.
+    /// Grant roles and case memberships.
+    GrantScope {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Subject to change.
+        subject_id: String,
+        /// Roles.
+        #[serde(default)]
+        roles: Vec<String>,
+        /// Cases.
+        #[serde(default)]
+        cases: Vec<String>,
+    },
+    /// Remove roles and case memberships.
+    RevokeScope {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Subject to change.
+        subject_id: String,
+        /// Roles.
+        #[serde(default)]
+        roles: Vec<String>,
+        /// Cases.
+        #[serde(default)]
+        cases: Vec<String>,
+    },
+    /// Disable a subject.
+    DisableSubject {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Subject to disable.
+        subject_id: String,
+    },
+    /// Decide and log an authorization request for a calling service.
+    EvaluatePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Action string.
         action: String,
-        /// Resource selector.
-        resource: String,
-        /// Effect.
-        effect: String,
-        /// Conditions.
-        #[serde(default)]
-        conditions: Map<String, Value>,
-        /// Priority.
-        #[serde(default)]
-        priority: u32,
-        /// Created by.
-        created_by: String,
-        /// Actor type.
-        #[serde(default = "default_human")]
-        actor_type: String,
+        /// Resource attributes from the service that owns the resource.
+        resource: Value,
+        /// Purpose.
+        purpose: String,
+        /// Enforcement point.
+        #[serde(default = "default_enforcement")]
+        enforcement_point: EnforcementPoint,
     },
-    /// Validate a policy document.
+    /// Evaluate a hypothetical request without side effects.
+    SimulatePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Hypothetical request.
+        request: Box<AuthorizationRequest>,
+    },
+    /// Create a draft policy.
+    CreatePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Policy content.
+        policy: Box<PolicyDraft>,
+    },
+    /// Replace a draft's content.
+    RevisePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Policy id.
+        policy_id: String,
+        /// Policy content.
+        policy: Box<PolicyDraft>,
+    },
+    /// Check policy content without storing it.
     ValidatePolicy {
-        /// Policy.
-        policy: Policy,
+        /// Policy content.
+        policy: Box<PolicyDraft>,
     },
-    /// Review draft.
+    /// Review a draft.
     ReviewPolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Reviewer.
-        reviewer: String,
     },
-    /// Activate policy.
+    /// Activate a policy.
     ActivatePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Actor id.
-        actor_id: String,
-        /// Actor type.
-        #[serde(default = "default_human")]
-        actor_type: String,
     },
-    /// Suspend policy.
+    /// Suspend a policy.
     SuspendPolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Actor id.
-        actor_id: String,
-        /// Actor type.
-        #[serde(default = "default_human")]
-        actor_type: String,
     },
-    /// Revoke policy.
+    /// Revoke a policy.
     RevokePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Actor id.
-        actor_id: String,
-        /// Actor type.
-        #[serde(default = "default_human")]
-        actor_type: String,
     },
-    /// Archive policy.
+    /// Archive a policy.
     ArchivePolicy {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Actor id.
-        actor_id: String,
     },
-    /// Compare versions.
+    /// List every stored revision of a policy.
+    PolicyHistory {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Policy id.
+        policy_id: String,
+    },
+    /// Compare two stored versions.
     ComparePolicyVersions {
-        /// Left.
-        left: Policy,
-        /// Right.
-        right: Policy,
-    },
-    /// Rollback.
-    RollbackPolicyVersion {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Policy id.
         policy_id: String,
-        /// Prior snapshot.
-        prior: Policy,
-        /// Actor id.
-        actor_id: String,
-        /// Actor type.
-        #[serde(default = "default_human")]
-        actor_type: String,
+        /// Left version.
+        left: String,
+        /// Right version.
+        right: String,
+    },
+    /// Restore a stored version.
+    RollbackPolicyVersion {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Policy id.
+        policy_id: String,
+        /// Version to restore.
+        version: String,
+    },
+    /// Show an approval request.
+    ShowApproval {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Approval to show.
+        decide_id: String,
     },
     /// Approve an approval request.
     Approve {
-        /// Approval id.
-        approval_id: String,
-        /// Approver id.
-        approver_id: String,
-        /// Approver type.
-        #[serde(default = "default_human")]
-        approver_type: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Approval to decide.
+        decide_id: String,
         /// Reason.
         reason: String,
     },
     /// Reject an approval request.
     RejectApproval {
-        /// Approval id.
-        approval_id: String,
-        /// Approver id.
-        approver_id: String,
-        /// Approver type.
-        #[serde(default = "default_human")]
-        approver_type: String,
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Approval to decide.
+        decide_id: String,
         /// Reason.
         reason: String,
     },
-    /// Validate decision log.
-    ValidateDecisionLog,
-    /// Detect tampering.
-    DetectLogTampering,
+    /// Cancel one's own approval request.
+    CancelApproval {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+        /// Approval to cancel.
+        decide_id: String,
+    },
+    /// Verify the decision log's hash chain.
+    ValidateDecisionLog {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
     /// Query decisions.
     QueryDecisions {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Subject filter.
+        #[serde(default)]
         subject_id: Option<String>,
         /// Action filter.
+        #[serde(default)]
         action: Option<String>,
         /// Resource filter.
+        #[serde(default)]
         resource_id: Option<String>,
         /// Limit.
         #[serde(default = "default_limit")]
         limit: usize,
     },
-    /// Export decision log.
-    ExportDecisionLog,
-    /// Archive decision log snapshot.
+    /// Export the decision log.
+    ExportDecisionLog {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
+    },
+    /// Archive a decision-log snapshot.
     ArchiveDecisionLog {
+        /// Caller.
+        #[serde(flatten)]
+        caller: Caller,
         /// Label.
         label: String,
     },
     /// List registered actions.
     ListActions,
-    /// Put a full policy document into the store.
-    PutPolicy {
-        /// Policy.
-        policy: Policy,
-    },
 }
 
-fn default_enforcement() -> String {
-    "cli".into()
+const fn default_enforcement() -> EnforcementPoint {
+    EnforcementPoint::Cli
 }
-fn default_human() -> String {
-    "human_user".into()
-}
-fn default_limit() -> usize {
+
+const fn default_limit() -> usize {
     100
-}
-
-/// Runtime context for command execution.
-pub struct PolicyRuntime {
-    /// Policy store.
-    pub policies: InMemoryPolicyStore,
-    /// Approvals.
-    pub approvals: ApprovalStore,
-    /// Decision log.
-    pub decision_log: DecisionLog,
-}
-
-impl PolicyRuntime {
-    /// Fresh in-memory runtime.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            policies: InMemoryPolicyStore::new(),
-            approvals: ApprovalStore::new(),
-            decision_log: DecisionLog::in_memory(),
-        }
-    }
-}
-
-impl Default for PolicyRuntime {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// Run a policy command.
 #[must_use]
-pub fn run_command(runtime: &PolicyRuntime, command: PolicyCommand) -> CommandResult {
-    match command {
-        PolicyCommand::Evaluate {
-            request,
-            enforcement_point,
-        } => {
-            let point = parse_enforcement(&enforcement_point);
-            let evaluator = AuthorizationEvaluator::new(
-                &runtime.policies,
-                &runtime.approvals,
-                &runtime.decision_log,
-                point,
-            );
-            let decision = evaluator.evaluate(&request);
-            CommandResult::ok("evaluate", json!(decision))
+pub fn run_command(services: &AuthorizationServices, command: PolicyCommand) -> CommandResult {
+    let name = json!(command)["command"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
+    match dispatch(services, command) {
+        Ok(result) => CommandResult {
+            ok: true,
+            command: name,
+            result,
+            error: None,
+        },
+        Err(err) => CommandResult {
+            ok: false,
+            command: name,
+            result: Value::Null,
+            error: Some(err.to_structured()),
+        },
+    }
+}
+
+fn dispatch(services: &AuthorizationServices, command: PolicyCommand) -> Result<Value, AuthError> {
+    const AT: EnforcementPoint = EnforcementPoint::Cli;
+    Ok(match command {
+        PolicyCommand::Bootstrap { administrators } => {
+            services.bootstrap(&administrators)?;
+            json!({ "bootstrapped": true })
         }
-        PolicyCommand::Simulate { request } => {
-            let evaluator = AuthorizationEvaluator::new(
-                &runtime.policies,
-                &runtime.approvals,
-                &runtime.decision_log,
-                EnforcementPoint::PolicyEngine,
-            );
-            let decision = evaluator.simulate(&request);
-            CommandResult::ok("simulate", json!(decision))
+        PolicyCommand::RegisterSubject {
+            caller,
+            subject_id,
+            subject_type,
+        } => json!(services.register_subject(&caller, &subject_id, subject_type, AT)?),
+        PolicyCommand::GrantScope {
+            caller,
+            subject_id,
+            roles,
+            cases,
+        } => json!(services.grant(&caller, &subject_id, &roles, &cases, AT)?),
+        PolicyCommand::RevokeScope {
+            caller,
+            subject_id,
+            roles,
+            cases,
+        } => json!(services.revoke(&caller, &subject_id, &roles, &cases, AT)?),
+        PolicyCommand::DisableSubject { caller, subject_id } => {
+            json!(services.disable_subject(&caller, &subject_id, AT)?)
         }
-        PolicyCommand::CreatePolicy {
-            policy_type,
-            subject,
+        PolicyCommand::EvaluatePolicy {
+            caller,
             action,
             resource,
-            effect,
-            conditions,
-            priority,
-            created_by,
-            actor_type,
-        } => match (
-            parse_policy_kind(&policy_type),
-            parse_effect(&effect),
-            parse_subject_type(&actor_type),
-        ) {
-            (Ok(kind), Ok(eff), Ok(st)) => {
-                match create_policy(
-                    &runtime.policies,
-                    kind,
-                    subject,
-                    action,
-                    resource,
-                    eff,
-                    conditions,
-                    priority,
-                    created_by,
-                    st,
-                ) {
-                    Ok(p) => CommandResult::ok("create_policy", json!(p)),
-                    Err(err) => CommandResult::err("create_policy", err),
-                }
-            }
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                CommandResult::err("create_policy", e)
-            }
-        },
-        PolicyCommand::ValidatePolicy { policy } => {
-            let report = validate_policy(&policy);
-            CommandResult::ok("validate_policy", json!(report))
+            purpose,
+            enforcement_point,
+        } => {
+            json!(services.decide_untyped(&caller, &action, &resource, &purpose, enforcement_point))
         }
-        PolicyCommand::ReviewPolicy {
+        PolicyCommand::SimulatePolicy { caller, request } => {
+            json!(services.simulate(&caller, &request, AT)?)
+        }
+        PolicyCommand::CreatePolicy { caller, policy } => {
+            json!(services.create_policy(&caller, *policy, AT)?)
+        }
+        PolicyCommand::RevisePolicy {
+            caller,
             policy_id,
-            reviewer,
-        } => match review_policy(&runtime.policies, &policy_id, &reviewer) {
-            Ok(p) => CommandResult::ok("review_policy", json!(p)),
-            Err(err) => CommandResult::err("review_policy", err),
-        },
-        PolicyCommand::ActivatePolicy {
+            policy,
+        } => json!(services.revise_policy(&caller, &policy_id, *policy, AT)?),
+        PolicyCommand::ValidatePolicy { policy } => {
+            json!(validate_policy(&policy.into_policy("validation")))
+        }
+        PolicyCommand::ReviewPolicy { caller, policy_id } => {
+            json!(services.review_policy(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::ActivatePolicy { caller, policy_id } => {
+            json!(services.activate_policy(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::SuspendPolicy { caller, policy_id } => {
+            json!(services.suspend_policy(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::RevokePolicy { caller, policy_id } => {
+            json!(services.revoke_policy(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::ArchivePolicy { caller, policy_id } => {
+            json!(services.archive_policy(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::PolicyHistory { caller, policy_id } => {
+            json!(services.policy_history(&caller, &policy_id, AT)?)
+        }
+        PolicyCommand::ComparePolicyVersions {
+            caller,
             policy_id,
-            actor_id,
-            actor_type,
-        } => match parse_subject_type(&actor_type)
-            .and_then(|st| activate_policy(&runtime.policies, &policy_id, &actor_id, st))
-        {
-            Ok(p) => CommandResult::ok("activate_policy", json!(p)),
-            Err(err) => CommandResult::err("activate_policy", err),
-        },
-        PolicyCommand::SuspendPolicy {
-            policy_id,
-            actor_id,
-            actor_type,
-        } => match parse_subject_type(&actor_type)
-            .and_then(|st| suspend_policy(&runtime.policies, &policy_id, &actor_id, st))
-        {
-            Ok(p) => CommandResult::ok("suspend_policy", json!(p)),
-            Err(err) => CommandResult::err("suspend_policy", err),
-        },
-        PolicyCommand::RevokePolicy {
-            policy_id,
-            actor_id,
-            actor_type,
-        } => match parse_subject_type(&actor_type)
-            .and_then(|st| revoke_policy(&runtime.policies, &policy_id, &actor_id, st))
-        {
-            Ok(p) => CommandResult::ok("revoke_policy", json!(p)),
-            Err(err) => CommandResult::err("revoke_policy", err),
-        },
-        PolicyCommand::ArchivePolicy {
-            policy_id,
-            actor_id,
-        } => match archive_policy(&runtime.policies, &policy_id, &actor_id) {
-            Ok(p) => CommandResult::ok("archive_policy", json!(p)),
-            Err(err) => CommandResult::err("archive_policy", err),
-        },
-        PolicyCommand::ComparePolicyVersions { left, right } => {
-            let diff = compare_policy_versions(&left, &right);
-            CommandResult::ok("compare_policy_versions", json!(diff))
+            left,
+            right,
+        } => {
+            services.policy_history(&caller, &policy_id, AT)?;
+            let store = services.policies.as_ref();
+            json!(compare_policy_versions(
+                &stored_version(store, &policy_id, &left)?,
+                &stored_version(store, &policy_id, &right)?,
+            ))
         }
         PolicyCommand::RollbackPolicyVersion {
+            caller,
             policy_id,
-            prior,
-            actor_id,
-            actor_type,
-        } => match parse_subject_type(&actor_type).and_then(|st| {
-            rollback_policy_version(&runtime.policies, &policy_id, &prior, &actor_id, st)
-        }) {
-            Ok(p) => CommandResult::ok("rollback_policy_version", json!(p)),
-            Err(err) => CommandResult::err("rollback_policy_version", err),
-        },
+            version,
+        } => json!(services.rollback_policy_version(&caller, &policy_id, &version, AT)?),
+        PolicyCommand::ShowApproval { caller, decide_id } => {
+            json!(services.show_approval(&caller, &decide_id, AT)?)
+        }
         PolicyCommand::Approve {
-            approval_id,
-            approver_id,
-            approver_type,
+            caller,
+            decide_id,
             reason,
-        } => match parse_subject_type(&approver_type).and_then(|st| {
-            runtime
-                .approvals
-                .approve(&approval_id, &approver_id, st, Utc::now(), reason)
-        }) {
-            Ok(r) => CommandResult::ok("approve", json!(r)),
-            Err(err) => CommandResult::err("approve", err),
-        },
+        } => json!(services.approve(&caller, &decide_id, &reason, AT)?),
         PolicyCommand::RejectApproval {
-            approval_id,
-            approver_id,
-            approver_type,
+            caller,
+            decide_id,
             reason,
-        } => match parse_subject_type(&approver_type).and_then(|st| {
-            runtime
-                .approvals
-                .reject(&approval_id, &approver_id, st, Utc::now(), reason)
-        }) {
-            Ok(r) => CommandResult::ok("reject_approval", json!(r)),
-            Err(err) => CommandResult::err("reject_approval", err),
-        },
-        PolicyCommand::ValidateDecisionLog => match runtime.decision_log.validate_decision_log() {
-            Ok(v) => CommandResult::ok("validate_decision_log", json!({ "valid": v })),
-            Err(err) => CommandResult::err("validate_decision_log", err),
-        },
-        PolicyCommand::DetectLogTampering => match runtime.decision_log.detect_log_tampering() {
-            Ok(r) => CommandResult::ok("detect_log_tampering", json!(r)),
-            Err(err) => CommandResult::err("detect_log_tampering", err),
-        },
+        } => json!(services.reject(&caller, &decide_id, &reason, AT)?),
+        PolicyCommand::CancelApproval { caller, decide_id } => {
+            json!(services.cancel(&caller, &decide_id, AT)?)
+        }
+        PolicyCommand::ValidateDecisionLog { caller } => {
+            json!(services.verify_decision_log(&caller, AT)?)
+        }
         PolicyCommand::QueryDecisions {
+            caller,
             subject_id,
             action,
             resource_id,
             limit,
-        } => {
-            let q = DecisionQuery {
+        } => json!(services.query_decisions(
+            &caller,
+            &DecisionQuery {
                 subject_id,
                 action,
                 resource_id,
                 limit,
-            };
-            match runtime.decision_log.query_decisions(&q) {
-                Ok(rows) => CommandResult::ok("query_decisions", json!(rows)),
-                Err(err) => CommandResult::err("query_decisions", err),
-            }
-        }
-        PolicyCommand::ExportDecisionLog => match runtime.decision_log.export_decision_log() {
-            Ok(v) => CommandResult::ok("export_decision_log", v),
-            Err(err) => CommandResult::err("export_decision_log", err),
-        },
-        PolicyCommand::ArchiveDecisionLog { label } => {
-            match runtime.decision_log.archive_decision_log(label) {
-                Ok(n) => CommandResult::ok("archive_decision_log", json!({ "archived": n })),
-                Err(err) => CommandResult::err("archive_decision_log", err),
-            }
+            },
+            AT,
+        )?),
+        PolicyCommand::ExportDecisionLog { caller } => services.export_decision_log(&caller, AT)?,
+        PolicyCommand::ArchiveDecisionLog { caller, label } => {
+            json!({ "archived": services.archive_decision_log(&caller, &label, AT)? })
         }
         PolicyCommand::ListActions => {
-            let actions: Vec<&str> = crate::action::Action::all()
-                .iter()
-                .map(|a| a.as_str())
-                .collect();
-            CommandResult::ok("list_actions", json!(actions))
+            json!(Action::all().iter().map(|a| a.as_str()).collect::<Vec<_>>())
         }
-        PolicyCommand::PutPolicy { policy } => {
-            let outcome = import_draft(&runtime.policies, policy);
-            match outcome {
-                Ok(policy) => CommandResult::ok("put_policy", json!(policy)),
-                Err(err) => CommandResult::err("put_policy", err),
-            }
-        }
-    }
-}
-
-/// Import a policy document as a new draft. Existing policies are never replaced.
-fn import_draft(store: &dyn PolicyStore, policy: Policy) -> Result<Policy, AuthError> {
-    if policy.lifecycle_state != PolicyLifecycle::Draft {
-        return Err(AuthError::Administration(
-            "only draft policies can be imported".into(),
-        ));
-    }
-    let report = validate_policy(&policy);
-    if !report.syntax_ok || !report.semantic_ok {
-        return Err(AuthError::Administration(format!(
-            "invalid policy: {}",
-            report.errors.join("; ")
-        )));
-    }
-    if store
-        .list_all()?
-        .iter()
-        .any(|existing| existing.id == policy.id)
-    {
-        return Err(AuthError::Administration("policy id already exists".into()));
-    }
-    store.put(policy.clone())?;
-    Ok(policy)
-}
-
-fn parse_enforcement(raw: &str) -> EnforcementPoint {
-    match raw {
-        "console" => EnforcementPoint::Console,
-        "api" => EnforcementPoint::Api,
-        "cli" => EnforcementPoint::Cli,
-        "background_job" => EnforcementPoint::BackgroundJob,
-        "scheduled_job" => EnforcementPoint::ScheduledJob,
-        "service" => EnforcementPoint::Service,
-        "ai_agent" => EnforcementPoint::AiAgent,
-        "database_service" => EnforcementPoint::DatabaseService,
-        "update_workflow" => EnforcementPoint::UpdateWorkflow,
-        "vault" => EnforcementPoint::Vault,
-        "intake" => EnforcementPoint::Intake,
-        _ => EnforcementPoint::Cli,
-    }
-}
-
-fn parse_subject_type(raw: &str) -> Result<SubjectType, AuthError> {
-    SubjectType::parse(raw)
-        .ok_or_else(|| AuthError::InvalidRequest(format!("unknown subject type: {raw}")))
-}
-
-fn parse_policy_kind(raw: &str) -> Result<PolicyKind, AuthError> {
-    serde_json::from_value(Value::String(raw.to_string()))
-        .map_err(|_| AuthError::InvalidRequest(format!("unknown policy_type: {raw}")))
-}
-
-fn parse_effect(raw: &str) -> Result<PolicyEffect, AuthError> {
-    match raw {
-        "allow" => Ok(PolicyEffect::Allow),
-        "deny" => Ok(PolicyEffect::Deny),
-        "require_approval" => Ok(PolicyEffect::RequireApproval),
-        other => Err(AuthError::InvalidRequest(format!(
-            "unknown effect: {other}"
-        ))),
-    }
+    })
 }

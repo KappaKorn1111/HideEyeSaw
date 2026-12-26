@@ -1,6 +1,7 @@
 //! Structured vault errors that never embed secrets.
 
 use hideeyesaw_domain::DomainError;
+use hideeyesaw_policy::AuthError;
 use thiserror::Error;
 
 /// Vault operation errors.
@@ -12,6 +13,9 @@ pub enum VaultError {
     /// Policy denied the operation.
     #[error("policy denied: {0}")]
     PolicyDenied(String),
+    /// A human must approve first; carries the approval id.
+    #[error("human approval required: {0}")]
+    ApprovalRequired(String),
     /// Required integrity metadata is missing or invalid (Fortress).
     #[error("integrity metadata rejected: {0}")]
     IntegrityRejected(String),
@@ -74,6 +78,7 @@ impl VaultError {
         match self {
             Self::Validation(_) => "vault.validation",
             Self::PolicyDenied(_) => "vault.policy_denied",
+            Self::ApprovalRequired(_) => "vault.approval_required",
             Self::IntegrityRejected(_) => "vault.integrity_rejected",
             Self::IntegrityMismatch(_) => "vault.integrity_mismatch",
             Self::InvalidTransition { .. } => "vault.invalid_transition",
@@ -96,13 +101,31 @@ impl VaultError {
     /// JSON-safe structured error view without secrets.
     #[must_use]
     pub fn to_structured(&self) -> serde_json::Value {
+        let approval_id = match self {
+            Self::ApprovalRequired(id) => Some(id),
+            _ => None,
+        };
         serde_json::json!({
             "code": self.code(),
+            "approval_id": approval_id,
             "message": self.to_string(),
             "retryable": matches!(
                 self,
                 Self::Persistence(_) | Self::KeyUnavailable(_) | Self::IncompleteIngest(_)
             ),
         })
+    }
+}
+
+impl From<AuthError> for VaultError {
+    fn from(err: AuthError) -> Self {
+        match err {
+            AuthError::ApprovalRequired(id) => Self::ApprovalRequired(id),
+            AuthError::Serialization(message) => Self::Serialization(message),
+            AuthError::Store(message) | AuthError::DecisionLog(message) => {
+                Self::Persistence(message)
+            }
+            other => Self::PolicyDenied(other.to_string()),
+        }
     }
 }
