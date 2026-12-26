@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -258,9 +257,12 @@ jobs:
             docs/decisions/0004-local-first-development.md \
             docs/decisions/0005-ci-release-gates.md \
             docs/decisions/0006-domain-model.md \
+            docs/decisions/0007-console-shell.md \
             docs/domain/domain-model.md \
             docs/domain/schema-versioning.md \
-            docs/domain/evidence-immutability.md
+            docs/domain/evidence-immutability.md \
+            docs/console/console-shell.md \
+            docs/console/accessibility.md
           do
             echo "+ check $path"
             test -f "$path"
