@@ -4,7 +4,7 @@ mod support;
 
 use hideeyesaw_artifact_intake::guard::JobSlot;
 use hideeyesaw_artifact_intake::{IntakeLimits, IntakeState, QuarantineReason as Reason};
-use support::{deflated_zeros, evtx_of, zip_of, Event, Lab, Member};
+use support::{deflated_zeros, evtx_of, with_zip64_end, zip_of, Event, Lab, Member};
 
 type Set = fn(&mut IntakeLimits, u32);
 
@@ -258,6 +258,14 @@ fn zip_limits() {
         5,
         "a.zip",
         members,
+    );
+    boundary(
+        "max_zip_entry_count",
+        entries,
+        |l, n| l.max_zip_entry_count = n,
+        5,
+        "a.zip",
+        |n| with_zip64_end(&members(n), n.into()),
     );
     boundary(
         "max_manifest_entry_count",
