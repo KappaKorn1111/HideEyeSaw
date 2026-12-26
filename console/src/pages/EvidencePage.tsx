@@ -1,8 +1,10 @@
+import { useState } from "react";
 import { useOutletContext } from "react-router-dom";
+import { QuarantinePanel } from "../components/intake/QuarantinePanel";
 import { AlertBanner } from "../components/ui/AlertBanner";
 import { EmptyState } from "../components/ui/EmptyState";
 import { MetricCard } from "../components/ui/MetricCard";
-import { EMPTY_QUARANTINE_POSTURE } from "../domain/intake";
+import type { QuarantineView } from "../domain/intake";
 import { EMPTY_VAULT_POSTURE } from "../domain/vault";
 import { findRouteByPath } from "../navigation/routes";
 import { PageFrame } from "./PageFrame";
@@ -15,7 +17,8 @@ export function EvidencePage() {
   const { online } = useOutletContext<OutletCtx>();
   const route = findRouteByPath("/evidence");
   const vault = EMPTY_VAULT_POSTURE;
-  const quarantine = EMPTY_QUARANTINE_POSTURE;
+  const [quarantine, setQuarantine] = useState<QuarantineView | null>(null);
+  const pending = quarantine?.pendingCount;
 
   return (
     <PageFrame
@@ -59,8 +62,14 @@ export function EvidencePage() {
           />
           <MetricCard
             label="Quarantine pending"
-            value={String(quarantine.pendingCount)}
-            status={quarantine.pendingCount > 0 ? "warning" : "informational"}
+            value={pending === undefined ? "Not loaded" : String(pending)}
+            status={
+              pending === undefined
+                ? "unknown"
+                : pending > 0
+                  ? "warning"
+                  : "informational"
+            }
           />
         </div>
       </section>
@@ -76,37 +85,7 @@ export function EvidencePage() {
         </p>
       </section>
 
-      <section className="hes-section" aria-labelledby="quarantine-posture">
-        <h2 id="quarantine-posture" className="hes-section__title">
-          Intake quarantine
-        </h2>
-        <p>
-          Unsupported or suspicious inputs remain in quarantine, separate from trusted
-          evidence. Release requires authorization. When a limit triggers quarantine or
-          rejection, the console surfaces the limit name
-          {quarantine.lastTriggeredLimit
-            ? ` (last: ${quarantine.lastTriggeredLimit})`
-            : " when present"}
-          .
-        </p>
-        <div className="hes-metric-grid">
-          <MetricCard
-            label="Pending review"
-            value={String(quarantine.pendingCount)}
-            status={quarantine.pendingCount > 0 ? "warning" : "informational"}
-          />
-          <MetricCard
-            label="Accepted after review"
-            value={String(quarantine.acceptedAfterReviewCount)}
-            status="informational"
-          />
-          <MetricCard
-            label="Rejected"
-            value={String(quarantine.rejectedCount)}
-            status="informational"
-          />
-        </div>
-      </section>
+      <QuarantinePanel view={quarantine} onLoad={setQuarantine} />
 
       <section className="hes-section" aria-labelledby="evidence-list">
         <h2 id="evidence-list" className="hes-section__title">

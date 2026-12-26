@@ -724,3 +724,16 @@
     display: none;
   }
 }
+
+.hes-file-field {
+  display: grid;
+  gap: var(--hes-space-2);
+  margin-block: var(--hes-space-4);
+}
+
+.hes-file-field input {
+  min-height: var(--hes-touch-min);
+  max-width: 100%;
+  color: var(--hes-text);
+  font: inherit;
+}
