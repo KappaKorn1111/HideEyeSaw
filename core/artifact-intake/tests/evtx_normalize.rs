@@ -232,6 +232,24 @@ fn event_data_keeps_every_element_and_type() {
 }
 
 #[test]
+fn required_system_identifiers_still_reject_unsupported_encodings() {
+    let desk = Desk::new();
+    let mut record = rec(1);
+    record.channel = Some(V(0x0e, vec![0xde, 0xad]));
+    let result = desk.parse(&file(&[record]), &config());
+    assert_ne!(result.parse_status, ParseStatus::Complete);
+    assert_eq!(result.successfully_parsed_count, 0);
+    assert!(
+        result
+            .errors
+            .iter()
+            .any(|error| error.error_code == "binxml_decode"),
+        "{:?}",
+        result.errors
+    );
+}
+
+#[test]
 fn user_data_elements_are_named_by_path() {
     let (fields, _) = data_of(
         el("UserData").add(
