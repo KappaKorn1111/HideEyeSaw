@@ -520,10 +520,27 @@ fn parse_file(
             message: "EVTX file is shorter than its chunk count".into(),
         });
     }
-    if body.len() % CHUNK_LEN != 0 {
-        result
-            .warnings
-            .push("trailing bytes after the last whole EVTX chunk were not parsed".into());
+    let whole_chunks = body.len() / CHUNK_LEN;
+    if whole_chunks < declared_chunks {
+        unparsed_range(
+            result,
+            request,
+            parse_request_id,
+            "missing_chunks",
+            &format!("dirty EVTX file declares {declared_chunks} chunks but holds {whole_chunks}"),
+            None,
+        );
+    }
+    let trailing = body.len() % CHUNK_LEN;
+    if trailing != 0 {
+        unparsed_range(
+            result,
+            request,
+            parse_request_id,
+            "trailing_bytes",
+            "trailing bytes after the last whole EVTX chunk were not parsed",
+            Some((bytes.len() - trailing, trailing)),
+        );
     }
 
     let fingerprint = config_fingerprint(
@@ -560,13 +577,41 @@ fn parse_file(
                 code: "missing_chunk_magic",
                 message: format!("chunk {index} has no ElfChnk magic"),
             });
-        } else if !chunk[..8].iter().all(|b| *b == 0) {
-            result.warnings.push(format!(
-                "unrecognized data in chunk slot {index} was not parsed"
-            ));
+        } else if chunk.iter().any(|b| *b != 0) {
+            unparsed_range(
+                result,
+                request,
+                parse_request_id,
+                "unrecognized_chunk",
+                &format!("unrecognized data in chunk slot {index} was not parsed"),
+                Some((HEADER_BLOCK_LEN + index * CHUNK_LEN, CHUNK_LEN)),
+            );
         }
     }
     Ok(())
+}
+
+/// Report source bytes that could not be parsed. The error keeps the parse from being complete.
+fn unparsed_range(
+    result: &mut EvtxParseResult,
+    request: &ParseRequest,
+    parse_request_id: &str,
+    code: &str,
+    message: &str,
+    range: Option<(usize, usize)>,
+) {
+    result.errors.push(make_error(
+        parse_request_id,
+        request,
+        code,
+        message,
+        None,
+        range.map(|(offset, _)| offset as u64),
+        range.map(|(_, length)| length as u64),
+        ParserErrorState::FileFailure,
+        ParserSeverity::Error,
+        ParserRecoverability::Recoverable,
+    ));
 }
 
 fn parse_chunk(
@@ -820,6 +865,21 @@ fn normalize_record(
         ));
     }
 
+    let mut number = |name: &str, text: Option<&String>| -> Option<u32> {
+        let text = text?;
+        let parsed = text.parse().ok();
+        if parsed.is_none() {
+            warnings.push(format!("{name} is not a 32-bit number: {}", clip(text)));
+        }
+        parsed
+    };
+    let event_version = number("event_version", system.event_version.as_ref());
+    let level = number("level", system.level.as_ref());
+    let task = number("task", system.task.as_ref());
+    let opcode = number("opcode", system.opcode.as_ref());
+    let process_id = number("process_id", system.process_id.as_ref());
+    let thread_id = number("thread_id", system.thread_id.as_ref());
+
     let mut event_data = Vec::new();
     if config.include_event_data {
         let mut chars = 0_u64;
@@ -918,10 +978,10 @@ fn normalize_record(
         provider_name: system.provider.clone(),
         provider_guid: system.provider_guid.clone(),
         event_id: event_id_json,
-        event_version: system.event_version.as_ref().and_then(|v| v.parse().ok()),
-        level: system.level.as_ref().and_then(|v| v.parse().ok()),
-        task: system.task.as_ref().and_then(|v| v.parse().ok()),
-        opcode: system.opcode.as_ref().and_then(|v| v.parse().ok()),
+        event_version,
+        level,
+        task,
+        opcode,
         keywords: system.keywords.clone(),
         record_id: Some(record_id_json),
         source_offset: Some(offset),
@@ -933,8 +993,8 @@ fn normalize_record(
         timestamp_quality,
         computer: system.computer.clone(),
         user_identifier: system.user_identifier.clone(),
-        process_id: system.process_id.as_ref().and_then(|v| v.parse().ok()),
-        thread_id: system.thread_id.as_ref().and_then(|v| v.parse().ok()),
+        process_id,
+        thread_id,
         activity_id: system.activity_id.clone(),
         related_activity_id: system.related_activity_id.clone(),
         event_data,

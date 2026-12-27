@@ -454,3 +454,37 @@ fn record_id_gaps_and_duplicate_looking_events() {
     assert_eq!(ids.len(), 3);
     assert_ne!(ids[1], ids[2]);
 }
+
+#[test]
+fn unparsed_source_bytes_are_never_complete() {
+    let valid = support::evtx_of(&[Event::new(1)]);
+    let end = valid.len() as u64;
+
+    let mut trailing = valid.clone();
+    trailing.extend([0xaa; 100]);
+
+    // The first eight bytes are zero, so only a scan of the whole slot finds the data.
+    let mut unrecognized = valid.clone();
+    unrecognized.extend([0; 65_536]);
+    let last = unrecognized.len() - 1;
+    unrecognized[last] = 1;
+
+    let mut dirty = valid;
+    dirty[42..44].copy_from_slice(&2_u16.to_le_bytes());
+    dirty[120..124].copy_from_slice(&1_u32.to_le_bytes());
+    support::seal_evtx(&mut dirty);
+
+    for (bytes, code, range) in [
+        (trailing, "trailing_bytes", Some((end, 100))),
+        (unrecognized, "unrecognized_chunk", Some((end, 65_536))),
+        (dirty, "missing_chunks", None),
+    ] {
+        let result = parse(&bytes);
+        assert_eq!(result.parse_status, ParseStatus::Partial, "{code}");
+        assert_eq!(result.successfully_parsed_count, 1, "{code}");
+        assert_eq!(result.errors.len(), 1, "{code}");
+        let error = &result.errors[0];
+        assert_eq!(error.error_code, code);
+        assert_eq!(error.source_offset.zip(error.source_length), range);
+    }
+}

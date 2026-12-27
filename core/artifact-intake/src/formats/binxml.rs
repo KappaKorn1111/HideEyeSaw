@@ -425,10 +425,7 @@ impl Decoder<'_> {
 
     fn write_event_data(&mut self, kind: u8, start: usize, len: usize) -> Result<()> {
         if self.out.event_data.len() >= MAX_EVENT_DATA_FIELDS {
-            self.out
-                .warnings
-                .push("event data field count limit reached");
-            return Ok(());
+            return Err("event data field count limit reached");
         }
         if kind == 0x00 {
             self.out.event_data.push(EventDataField {
@@ -556,10 +553,7 @@ impl Decoder<'_> {
         }
         if self.full && self.in_data_element() && attribute.is_none() {
             if self.out.event_data.len() >= MAX_EVENT_DATA_FIELDS {
-                self.out
-                    .warnings
-                    .push("event data field count limit reached");
-                return Ok(());
+                return Err("event data field count limit reached");
             }
             if self.event_data_chars + text.len() > MAX_EVENT_DATA_CHARS {
                 return Err("event data exceeds size limit");
