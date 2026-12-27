@@ -5,11 +5,23 @@
 //! hostile template graphs cannot recurse or expand without limit.
 //! Event strings are never executed or interpreted as commands.
 
+use std::cell::Cell;
+
 const MAX_DEPTH: u32 = 16;
 const TOKEN_BUDGET: u32 = 50_000;
 const MAX_FIELD_CHARS: usize = 4_096;
+/// Values kept per record in each of `event_data` and `other_fields`.
 const MAX_EVENT_DATA_FIELDS: usize = 256;
-const MAX_EVENT_DATA_CHARS: usize = 65_536;
+
+/// Errors a caller may need to tell apart from malformed input.
+pub(crate) const EVENT_DATA_LIMIT: &str = "event data exceeds the configured size limit";
+pub(crate) const MESSAGE_LIMIT: &str = "rendered message exceeds the configured size limit";
+pub(crate) const FIELD_COUNT_LIMIT: &str = "event data field count limit reached";
+
+const LOSSY_TEXT: &str = "text is not valid Unicode; see the raw record for the original bytes";
+const LONG_NAME: &str = "an element or attribute name was cut to 64 characters";
+const UNSUPPORTED_TYPE: &str = "unsupported value type kept as hexadecimal bytes";
+const INSTRUCTION: &str = "a processing instruction was not normalized";
 /// Longest name prefix kept. Every name this decoder compares is shorter, so cutting a name
 /// cannot make it match, and hostile records cannot fill the element path with long names.
 const MAX_NAME_CHARS: usize = 64;
@@ -70,10 +82,23 @@ pub(crate) struct DecodedEvent {
     pub(crate) system: SystemFields,
     /// EventData / UserData fields in encounter order.
     pub(crate) event_data: Vec<EventDataField>,
+    /// Every other value in the record, named by its element path.
+    pub(crate) other_fields: Vec<EventDataField>,
+    /// `TimeCreated/@SystemTime` as FILETIME ticks.
+    pub(crate) system_time: Option<u64>,
     /// Optional rendered message text when present in the record (rare in raw EVTX).
     pub(crate) rendered_message: Option<String>,
     /// Non-fatal decode notes that must not be discarded.
     pub(crate) warnings: Vec<&'static str>,
+}
+
+/// Per-record size limits of a full decode, in bytes of decoded text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ValueLimits {
+    /// All field names and values together.
+    pub(crate) event_data: usize,
+    /// Rendered message.
+    pub(crate) message: usize,
 }
 
 struct Substitution {
@@ -82,41 +107,83 @@ struct Substitution {
     len: usize,
 }
 
+/// State of one open element, kept in step with the element path.
+#[derive(Default)]
+struct Frame {
+    /// `Name` attribute of a `Data` element.
+    name: Option<String>,
+    /// Field that receives further text of this element.
+    field: Option<usize>,
+    has_children: bool,
+}
+
+/// Where a value belongs in the decoded event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    EventData,
+    Message,
+    Other,
+}
+
 struct Decoder<'a> {
     chunk: &'a [u8],
     budget: u32,
     path: Vec<String>,
-    data_name: Option<String>,
-    event_data_chars: usize,
+    frames: Vec<Frame>,
+    /// Field that receives further text of the current attribute.
+    attribute_field: Option<usize>,
+    field_bytes: usize,
+    lossy: Cell<bool>,
+    long_name: Cell<bool>,
     out: DecodedEvent,
-    /// When false, EventData / optional System slots are ignored (intake path).
-    full: bool,
+    /// Absent on the intake path, which reads only the System identifiers it requires.
+    limits: Option<ValueLimits>,
 }
 
 /// Decode one record's binary XML for intake (System subset only).
 pub(super) fn decode_system(chunk: &[u8], start: usize, end: usize) -> Result<SystemFields> {
-    Ok(decode_event(chunk, start, end, false)?.system)
+    Ok(decode(chunk, start, end, None)?.system)
 }
 
-/// Decode one record's binary XML for normalization (`full = true`) or intake.
+/// Decode every value in one record's binary XML.
+///
+/// A value is returned in one of the event's fields, noted in its warnings, or fails the record.
 pub(crate) fn decode_event(
     chunk: &[u8],
     start: usize,
     end: usize,
-    full: bool,
+    limits: ValueLimits,
+) -> Result<DecodedEvent> {
+    decode(chunk, start, end, Some(limits))
+}
+
+fn decode(
+    chunk: &[u8],
+    start: usize,
+    end: usize,
+    limits: Option<ValueLimits>,
 ) -> Result<DecodedEvent> {
     let mut decoder = Decoder {
         chunk,
         budget: TOKEN_BUDGET,
         path: Vec::new(),
-        data_name: None,
-        event_data_chars: 0,
+        frames: Vec::new(),
+        attribute_field: None,
+        field_bytes: 0,
+        lossy: Cell::new(false),
+        long_name: Cell::new(false),
         out: DecodedEvent::default(),
-        full,
+        limits,
     };
     decoder.fragment(start, end, &[], false, 0)?;
     if !decoder.path.is_empty() {
         return Err("unbalanced binary XML elements");
+    }
+    if decoder.lossy.get() {
+        decoder.warn(LOSSY_TEXT);
+    }
+    if decoder.long_name.get() {
+        decoder.warn(LONG_NAME);
     }
     Ok(decoder.out)
 }
@@ -154,7 +221,12 @@ impl Decoder<'_> {
             .chunks_exact(2)
             .map(|c| u16::from_le_bytes([c[0], c[1]]));
         Ok(char::decode_utf16(units)
-            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .map(|c| {
+                c.unwrap_or_else(|_| {
+                    self.lossy.set(true);
+                    char::REPLACEMENT_CHARACTER
+                })
+            })
             .collect())
     }
 
@@ -164,6 +236,9 @@ impl Decoder<'_> {
         let mut cursor = offset + 6;
         let chars = usize::from(self.u16(&mut cursor)?);
         self.bytes(cursor, chars * 2)?;
+        if chars > MAX_NAME_CHARS {
+            self.long_name.set(true);
+        }
         let name = self.utf16(cursor, chars.min(MAX_NAME_CHARS))?;
         if offset == *at {
             *at = cursor + chars * 2 + 2;
@@ -199,13 +274,11 @@ impl Decoder<'_> {
                 0x01 | 0x41 => {
                     attribute = None;
                     let name = self.open_element(&mut at, token & 0x40 != 0, in_value)?;
-                    if self.in_data_element() && attribute.as_deref() == Some("Name") {
-                        // Name is handled when the attribute value is read.
+                    if let Some(parent) = self.frames.last_mut() {
+                        parent.has_children = true;
                     }
                     self.path.push(name);
-                    if self.in_data_element() {
-                        self.data_name = None;
-                    }
+                    self.frames.push(Frame::default());
                 }
                 0x02 => attribute = None,
                 0x03 | 0x04 => {
@@ -213,10 +286,7 @@ impl Decoder<'_> {
                     if self.path.len() <= base {
                         return Err("unbalanced binary XML elements");
                     }
-                    let closed = self.path.pop();
-                    if closed.as_deref() == Some("Data") {
-                        self.data_name = None;
-                    }
+                    self.close_element()?;
                 }
                 0x05 | 0x45 => {
                     let kind = self.u8(&mut at)?;
@@ -224,7 +294,10 @@ impl Decoder<'_> {
                     self.value(kind, at, len, attribute.as_deref(), depth)?;
                     at += len;
                 }
-                0x06 | 0x46 => attribute = Some(self.name(&mut at)?),
+                0x06 | 0x46 => {
+                    attribute = Some(self.name(&mut at)?);
+                    self.attribute_field = None;
+                }
                 0x07 | 0x47 => {
                     let chars = usize::from(self.u16(&mut at)?);
                     self.value(0x01, at, chars * 2, attribute.as_deref(), depth)?;
@@ -248,6 +321,7 @@ impl Decoder<'_> {
                 }
                 0x0a => {
                     self.name(&mut at)?;
+                    self.warn(INSTRUCTION);
                 }
                 0x0b => {
                     let chars = usize::from(self.u16(&mut at)?);
@@ -332,13 +406,11 @@ impl Decoder<'_> {
             0x00 => 0,
             0x01 => usize::from(self.u16(at)?) * 2,
             0x02 | 0x0e => usize::from(self.u16(at)?),
-            0x03 | 0x04 | 0x0d => 1,
+            0x03 | 0x04 => 1,
             0x05 | 0x06 => 2,
-            0x07 | 0x08 | 0x0b | 0x10 | 0x14 => 4,
+            0x07 | 0x08 | 0x0b | 0x0d | 0x14 => 4,
             0x09 | 0x0a | 0x0c | 0x11 | 0x15 => 8,
             0x0f | 0x12 => 16,
-            // SID length depends on sub-authority count; handled in render_value via substitution
-            // lengths. Inline SID without an explicit length is not supported.
             _ => return Err("unsupported inline value type"),
         })
     }
@@ -354,265 +426,356 @@ impl Decoder<'_> {
         if kind == 0x21 {
             return self.fragment(start, start + len, &[], true, depth + 1);
         }
-
-        // Data/@Name attribute value.
-        if self.in_data_element() && attribute == Some("Name") {
-            if kind == 0x01 {
-                self.data_name = Some(self.utf16(start, len / 2)?.trim_end_matches('\0').into());
-            }
+        if let Some(slot) = self.system_slot(attribute) {
+            return self.system_value(slot, kind, start, len, attribute);
+        }
+        if self.limits.is_none() {
             return Ok(());
         }
-
-        if let Some(slot) = self.system_slot(attribute) {
-            return self.write_system_slot(slot, kind, start, len);
+        if kind == 0x11 && attribute == Some("SystemTime") && self.path_is(&["TimeCreated"]) {
+            if let Ok(raw) = self.bytes(start, len)?.try_into() {
+                self.out.system_time = Some(u64::from_le_bytes(raw));
+            }
         }
-
-        if self.full && self.in_message_element() && attribute.is_none() {
-            return self.write_message(kind, start, len);
+        if kind == 0x81 {
+            return self.string_array(start, len, attribute);
         }
-
-        if self.full && self.in_data_element() && attribute.is_none() {
-            return self.write_event_data(kind, start, len);
-        }
-
-        Ok(())
+        let (text, encoding) = self.render(kind, start, len)?;
+        self.keep(text, encoding, attribute)
     }
 
-    fn write_system_slot(
+    /// True for `Event/System/<name>`.
+    fn path_is(&self, name: &[&str]) -> bool {
+        self.path.len() == 2 + name.len()
+            && self.path[0] == "Event"
+            && self.path[1] == "System"
+            && self.path[2..].iter().eq(name)
+    }
+
+    fn system_value(
         &mut self,
         slot: SystemSlot,
         kind: u8,
         start: usize,
         len: usize,
+        attribute: Option<&str>,
     ) -> Result<()> {
         if kind == 0x00 {
             return Ok(());
         }
-        let text = match self.render_value(kind, start, len) {
-            Ok((text, _)) => text,
-            Err(err) => {
-                // Intake-required slots still fail closed; optional slots warn.
-                if slot.required_for_intake() {
-                    return Err(err);
-                }
-                self.out.warnings.push(err);
-                return Ok(());
+        let raw = self.bytes(start, len)?;
+        let text = match (kind, len) {
+            (0x01, _) => self.utf16(start, len / 2)?,
+            (0x04, 1) | (0x06, 2) | (0x08, 4) | (0x0a, 8) => {
+                let mut wide = [0; 8];
+                wide[..len].copy_from_slice(raw);
+                u64::from_le_bytes(wide).to_string()
             }
+            _ if slot.required_for_intake() => {
+                return Err("unsupported value type in a System field");
+            }
+            _ if self.limits.is_none() => return Ok(()),
+            _ => match self.render(kind, start, len)? {
+                (Some(text), EventDataEncoding::Utf16 | EventDataEncoding::TypedString) => text,
+                // Bytes are not an identifier, so they are kept beside the empty field.
+                (text, encoding) => {
+                    self.push_field(Region::Other, attribute, text, encoding)?;
+                    return Ok(());
+                }
+            },
         };
-        let Some(text) = text else {
-            return Ok(());
-        };
-        let target = slot.target(&mut self.out.system);
-        let current = target.get_or_insert_with(String::new);
+        self.system_text(slot, text.trim_end_matches('\0'))
+    }
+
+    fn system_text(&mut self, slot: SystemSlot, text: &str) -> Result<()> {
+        let current = slot
+            .target(&mut self.out.system)
+            .get_or_insert_with(String::new);
         if current.len() + text.len() > MAX_FIELD_CHARS {
             return Err("System field is too long");
         }
-        current.push_str(&text);
+        current.push_str(text);
         Ok(())
     }
 
-    fn write_message(&mut self, kind: u8, start: usize, len: usize) -> Result<()> {
-        let (text, _) = self.render_value(kind, start, len)?;
-        if let Some(text) = text {
-            let current = self.out.rendered_message.get_or_insert_with(String::new);
-            if current.len() + text.len() > MAX_FIELD_CHARS {
-                return Err("rendered message is too long");
+    /// Classic events store their insertion strings as one array of NUL-terminated strings.
+    fn string_array(&mut self, start: usize, len: usize, attribute: Option<&str>) -> Result<()> {
+        if len % 2 != 0 {
+            let raw = hex::encode(self.bytes(start, len)?);
+            self.warn(UNSUPPORTED_TYPE);
+            return self.keep(Some(raw), EventDataEncoding::Unsupported, attribute);
+        }
+        let raw = self.bytes(start, len)?;
+        let mut bounds = Vec::new();
+        let mut from = 0;
+        for (index, unit) in raw.chunks_exact(2).enumerate() {
+            if unit == [0, 0] {
+                bounds.push((from, index - from));
+                from = index + 1;
+                if bounds.len() > MAX_EVENT_DATA_FIELDS {
+                    return Err(FIELD_COUNT_LIMIT);
+                }
             }
-            current.push_str(&text);
         }
-        Ok(())
-    }
-
-    fn write_event_data(&mut self, kind: u8, start: usize, len: usize) -> Result<()> {
-        if self.out.event_data.len() >= MAX_EVENT_DATA_FIELDS {
-            return Err("event data field count limit reached");
+        if from < len / 2 {
+            bounds.push((from, len / 2 - from));
         }
-        if kind == 0x00 {
-            self.out.event_data.push(EventDataField {
-                name: self.data_name.clone(),
-                value: None,
-                encoding: EventDataEncoding::NullValue,
-            });
-            return Ok(());
-        }
-        let (text, encoding) = if let Ok(pair) = self.render_value(kind, start, len) {
-            pair
-        } else {
-            let raw = self.bytes(start, len).unwrap_or(&[]);
-            (Some(hex::encode(raw)), EventDataEncoding::Unsupported)
-        };
-        if let Some(ref value) = text {
-            if self.event_data_chars + value.len() > MAX_EVENT_DATA_CHARS {
-                return Err("event data exceeds size limit");
+        for (from, chars) in bounds {
+            let (text, encoding) = self.render(0x01, start + from * 2, chars * 2)?;
+            let region = self.region(attribute);
+            if region == Region::Message {
+                self.message(text.as_deref().unwrap_or_default())?;
+            } else {
+                let index = self.push_field(region, attribute, text, encoding)?;
+                self.set_open_field(attribute, index);
             }
-            self.event_data_chars += value.len();
         }
-        self.out.event_data.push(EventDataField {
-            name: self.data_name.clone(),
-            value: text,
-            encoding,
-        });
         Ok(())
     }
 
-    fn render_value(
-        &self,
+    /// Convert a value to text. Bytes that have no exact text form are returned as hexadecimal.
+    fn render(
+        &mut self,
         kind: u8,
         start: usize,
         len: usize,
     ) -> Result<(Option<String>, EventDataEncoding)> {
         let raw = self.bytes(start, len)?;
-        Ok(match kind {
-            0x00 => (None, EventDataEncoding::NullValue),
-            0x01 => (
-                Some(self.utf16(start, len / 2)?.trim_end_matches('\0').into()),
-                EventDataEncoding::Utf16,
-            ),
-            0x02 => {
-                let text = String::from_utf8_lossy(raw)
-                    .trim_end_matches('\0')
-                    .to_string();
-                (Some(text), EventDataEncoding::Utf16)
-            }
-            0x03 => (
-                Some((raw[0] as i8).to_string()),
-                EventDataEncoding::TypedString,
-            ),
-            0x04 if len == 1 => (Some(raw[0].to_string()), EventDataEncoding::TypedString),
-            0x0d if len == 1 => (
-                Some(if raw[0] == 0 { "false" } else { "true" }.into()),
-                EventDataEncoding::TypedString,
-            ),
-            0x05 if len == 2 => {
-                let v = i16::from_le_bytes([raw[0], raw[1]]);
-                (Some(v.to_string()), EventDataEncoding::TypedString)
-            }
-            0x06 if len == 2 => {
-                let v = u16::from_le_bytes([raw[0], raw[1]]);
-                (Some(v.to_string()), EventDataEncoding::TypedString)
-            }
-            0x07 if len == 4 => {
-                let v = i32::from_le_bytes(raw.try_into().unwrap());
-                (Some(v.to_string()), EventDataEncoding::TypedString)
-            }
-            0x08 | 0x14 if len == 4 => {
-                let v = u32::from_le_bytes(raw.try_into().unwrap());
-                if kind == 0x14 {
-                    (Some(format!("0x{v:x}")), EventDataEncoding::TypedString)
-                } else {
-                    (Some(v.to_string()), EventDataEncoding::TypedString)
+        let typed = match (kind, len) {
+            (0x00, _) => return Ok((None, EventDataEncoding::NullValue)),
+            (0x01, _) => {
+                let earlier = self.lossy.replace(false);
+                let text = self.utf16(start, len / 2)?;
+                let lossy = self.lossy.replace(earlier) || len % 2 != 0;
+                if lossy {
+                    let raw = hex::encode(raw);
+                    self.warn("text is not valid UTF-16 and was kept as hexadecimal bytes");
+                    return Ok((Some(raw), EventDataEncoding::Hex));
                 }
+                let text = text.strip_suffix('\0').unwrap_or(&text).to_string();
+                return Ok((Some(text), EventDataEncoding::Utf16));
             }
-            0x09 if len == 8 => {
-                let v = i64::from_le_bytes(raw.try_into().unwrap());
-                (Some(v.to_string()), EventDataEncoding::TypedString)
-            }
-            0x0a | 0x15 if len == 8 => {
-                let v = u64::from_le_bytes(raw.try_into().unwrap());
-                if kind == 0x15 {
-                    (Some(format!("0x{v:x}")), EventDataEncoding::TypedString)
-                } else {
-                    (Some(v.to_string()), EventDataEncoding::TypedString)
+            (0x02, _) => {
+                let text = raw.strip_suffix(&[0]).unwrap_or(raw);
+                if text.is_ascii() {
+                    let text = String::from_utf8_lossy(text).into_owned();
+                    return Ok((Some(text), EventDataEncoding::Utf16));
                 }
+                let raw = hex::encode(raw);
+                self.warn("ANSI text has no recorded code page and was kept as hexadecimal bytes");
+                return Ok((Some(raw), EventDataEncoding::Hex));
             }
-            0x0e => (Some(hex::encode(raw)), EventDataEncoding::Hex),
-            0x0f if len == 16 => (Some(format_guid(raw)), EventDataEncoding::TypedString),
-            0x11 if len == 8 => {
-                let filetime = u64::from_le_bytes(raw.try_into().unwrap());
-                (Some(filetime.to_string()), EventDataEncoding::TypedString)
-            }
-            0x13 => (Some(format_sid(raw)?), EventDataEncoding::TypedString),
-            _ => {
-                // Preserve bytes rather than inventing a display form.
-                (Some(hex::encode(raw)), EventDataEncoding::Unsupported)
-            }
-        })
+            (0x0e, _) => return Ok((Some(hex::encode(raw)), EventDataEncoding::Hex)),
+            (0x03, 1) => Some(i8::from_le_bytes([raw[0]]).to_string()),
+            (0x04, 1) => Some(raw[0].to_string()),
+            (0x05, 2) => Some(i16::from_le_bytes([raw[0], raw[1]]).to_string()),
+            (0x06, 2) => Some(u16::from_le_bytes([raw[0], raw[1]]).to_string()),
+            (0x07, 4) => Some(i32::from_le_bytes(array(raw)).to_string()),
+            (0x08, 4) => Some(u32::from_le_bytes(array(raw)).to_string()),
+            (0x09, 8) => Some(i64::from_le_bytes(array(raw)).to_string()),
+            (0x0a | 0x11, 8) => Some(u64::from_le_bytes(array(raw)).to_string()),
+            (0x0b, 4) => Some(f32::from_le_bytes(array(raw)).to_string()),
+            (0x0c, 8) => Some(f64::from_le_bytes(array(raw)).to_string()),
+            (0x0d, 1 | 4) => match raw.split_first() {
+                Some((0, rest)) if rest.iter().all(|b| *b == 0) => Some("false".into()),
+                Some((1, rest)) if rest.iter().all(|b| *b == 0) => Some("true".into()),
+                _ => None,
+            },
+            (0x0f, 16) => Some(format_guid(raw)),
+            (0x10 | 0x14, 4) => Some(format!("0x{:x}", u32::from_le_bytes(array(raw)))),
+            (0x10 | 0x15, 8) => Some(format!("0x{:x}", u64::from_le_bytes(array(raw)))),
+            (0x13, _) => format_sid(raw),
+            _ => None,
+        };
+        if typed.is_some() {
+            return Ok((typed, EventDataEncoding::TypedString));
+        }
+        let raw = hex::encode(raw);
+        self.warn(UNSUPPORTED_TYPE);
+        Ok((Some(raw), EventDataEncoding::Unsupported))
     }
 
     fn emit_text(&mut self, text: &str, attribute: Option<&str>) -> Result<()> {
-        if self.in_data_element() && attribute == Some("Name") {
-            self.data_name = Some(text.to_string());
-            return Ok(());
-        }
         if let Some(slot) = self.system_slot(attribute) {
-            let target = slot.target(&mut self.out.system);
-            let current = target.get_or_insert_with(String::new);
-            if current.len() + text.len() > MAX_FIELD_CHARS {
-                return Err("System field is too long");
-            }
-            current.push_str(text);
+            return self.system_text(slot, text);
+        }
+        if self.limits.is_none() {
             return Ok(());
         }
-        if self.full && self.in_message_element() && attribute.is_none() {
-            let current = self.out.rendered_message.get_or_insert_with(String::new);
-            if current.len() + text.len() > MAX_FIELD_CHARS {
-                return Err("rendered message is too long");
+        self.keep(Some(text.into()), EventDataEncoding::Utf16, attribute)
+    }
+
+    /// Keep one value of a full decode in the field its position calls for.
+    fn keep(
+        &mut self,
+        text: Option<String>,
+        encoding: EventDataEncoding,
+        attribute: Option<&str>,
+    ) -> Result<()> {
+        let region = self.region(attribute);
+        if region == Region::Message {
+            return self.message(text.as_deref().unwrap_or_default());
+        }
+        let is_text = encoding == EventDataEncoding::Utf16;
+        if attribute == Some("Name")
+            && region == Region::EventData
+            && self.path.len() > 2
+            && self.path.last().is_some_and(|name| name == "Data")
+            && is_text
+        {
+            let text = text.unwrap_or_default();
+            self.charge(text.len())?;
+            if let Some(frame) = self.frames.last_mut() {
+                frame.name.get_or_insert_with(String::new).push_str(&text);
             }
-            current.push_str(text);
             return Ok(());
         }
-        if self.full && self.in_data_element() && attribute.is_none() {
-            if self.out.event_data.len() >= MAX_EVENT_DATA_FIELDS {
-                return Err("event data field count limit reached");
-            }
-            if self.event_data_chars + text.len() > MAX_EVENT_DATA_CHARS {
-                return Err("event data exceeds size limit");
-            }
-            self.event_data_chars += text.len();
-            // Append to the last field when multiple text tokens form one value.
-            if let Some(last) = self.out.event_data.last_mut() {
-                if last.name == self.data_name && last.encoding == EventDataEncoding::Utf16 {
-                    let value = last.value.get_or_insert_with(String::new);
-                    value.push_str(text);
-                    return Ok(());
+        // Text split over several tokens is one value.
+        let open = match attribute {
+            Some(_) => self.attribute_field,
+            None => self.frames.last().and_then(|frame| frame.field),
+        };
+        if let (Some(index), Some(more), true) = (open, &text, is_text) {
+            let fields = self.fields(region);
+            if fields[index].encoding == EventDataEncoding::Utf16 {
+                self.charge(more.len())?;
+                if let Some(value) = &mut self.fields(region)[index].value {
+                    value.push_str(more);
                 }
+                return Ok(());
             }
-            self.out.event_data.push(EventDataField {
-                name: self.data_name.clone(),
-                value: Some(text.to_string()),
-                encoding: EventDataEncoding::Utf16,
-            });
         }
+        // Windows omits an optional attribute whose value is null.
+        if text.is_none() && region == Region::Other {
+            return Ok(());
+        }
+        let index = self.push_field(region, attribute, text, encoding)?;
+        self.set_open_field(attribute, index);
         Ok(())
     }
 
-    fn in_data_element(&self) -> bool {
-        // Named `<Data>` children are the common case; some synthetic / compact records put
-        // text directly under EventData / UserData.
-        matches!(
-            self.path.as_slice(),
-            [event, parent]
-                if event == "Event" && (parent == "EventData" || parent == "UserData")
-        ) || matches!(
-            self.path.as_slice(),
-            [event, parent, data]
-                if event == "Event"
-                    && (parent == "EventData" || parent == "UserData")
-                    && data == "Data"
-        ) || matches!(
-            self.path.as_slice(),
-            [event, parent, _, data]
-                if event == "Event"
-                    && parent == "UserData"
-                    && data == "Data"
-        )
+    fn set_open_field(&mut self, attribute: Option<&str>, index: usize) {
+        if attribute.is_some() {
+            self.attribute_field = Some(index);
+        } else if let Some(frame) = self.frames.last_mut() {
+            frame.field = Some(index);
+        }
     }
 
-    fn in_message_element(&self) -> bool {
-        matches!(
-            self.path.as_slice(),
-            [event, name] if event == "Event" && (name == "RenderingInfo" || name == "Message")
-        ) || matches!(
-            self.path.as_slice(),
-            [event, rendering, message]
-                if event == "Event" && rendering == "RenderingInfo" && message == "Message"
-        )
+    fn close_element(&mut self) -> Result<()> {
+        // An empty data element is a value the source recorded as empty.
+        let empty = self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.field.is_none() && !frame.has_children);
+        if empty
+            && self.limits.is_some()
+            && self.path.len() > 2
+            && self.region(None) == Region::EventData
+        {
+            self.push_field(Region::EventData, None, None, EventDataEncoding::NullValue)?;
+        }
+        self.path.pop();
+        self.frames.pop();
+        Ok(())
+    }
+
+    fn message(&mut self, text: &str) -> Result<()> {
+        let limit = self.limits.map_or(0, |limits| limits.message);
+        let current = self.out.rendered_message.get_or_insert_with(String::new);
+        if current.len() + text.len() > limit {
+            return Err(MESSAGE_LIMIT);
+        }
+        current.push_str(text);
+        Ok(())
+    }
+
+    fn fields(&mut self, region: Region) -> &mut Vec<EventDataField> {
+        if region == Region::EventData {
+            &mut self.out.event_data
+        } else {
+            &mut self.out.other_fields
+        }
+    }
+
+    fn push_field(
+        &mut self,
+        region: Region,
+        attribute: Option<&str>,
+        value: Option<String>,
+        encoding: EventDataEncoding,
+    ) -> Result<usize> {
+        if self.fields(region).len() >= MAX_EVENT_DATA_FIELDS {
+            return Err(FIELD_COUNT_LIMIT);
+        }
+        self.charge(value.as_ref().map_or(0, String::len))?;
+        let name = self.field_name(region, attribute)?;
+        let fields = self.fields(region);
+        fields.push(EventDataField {
+            name,
+            value,
+            encoding,
+        });
+        Ok(fields.len() - 1)
+    }
+
+    /// `Name` of a `Data` element, or the element path below the region with any attribute.
+    fn field_name(&mut self, region: Region, attribute: Option<&str>) -> Result<Option<String>> {
+        let named = self.frames.last().and_then(|frame| frame.name.as_ref());
+        if let (Some(name), None, Region::EventData) = (named, attribute, region) {
+            let name = name.clone();
+            self.charge(name.len())?;
+            return Ok(Some(name));
+        }
+        let below = if region == Region::EventData { 2 } else { 0 };
+        let path = &self.path[below.min(self.path.len())..];
+        if attribute.is_none()
+            && region == Region::EventData
+            && (path.is_empty() || (path.len() == 1 && path[0] == "Data"))
+        {
+            return Ok(None);
+        }
+        let size = path.iter().map(|name| name.len() + 1).sum::<usize>()
+            + attribute.map_or(0, |name| name.len() + 1);
+        self.charge(size)?;
+        let mut name = self.path[below.min(self.path.len())..].join("/");
+        if let Some(attribute) = attribute {
+            if !name.is_empty() {
+                name.push('/');
+            }
+            name.push('@');
+            name.push_str(attribute);
+        }
+        Ok(Some(name))
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<()> {
+        let total = self.field_bytes.saturating_add(bytes);
+        if total > self.limits.map_or(0, |limits| limits.event_data) {
+            return Err(EVENT_DATA_LIMIT);
+        }
+        self.field_bytes = total;
+        Ok(())
+    }
+
+    fn warn(&mut self, warning: &'static str) {
+        if !self.out.warnings.contains(&warning) {
+            self.out.warnings.push(warning);
+        }
+    }
+
+    fn region(&self, attribute: Option<&str>) -> Region {
+        let path: Vec<&str> = self.path.iter().take(4).map(String::as_str).collect();
+        match path.as_slice() {
+            ["Event", "EventData" | "UserData", ..] => Region::EventData,
+            ["Event", "Message"] | ["Event", "RenderingInfo", "Message"] if attribute.is_none() => {
+                Region::Message
+            }
+            _ => Region::Other,
+        }
     }
 
     fn system_slot(&self, attribute: Option<&str>) -> Option<SystemSlot> {
-        // Attribute values are read while the open element is still the leaf on `path`
-        // (e.g. Event/System/Execution + ProcessID), so these arms must match length 3 —
-        // the same shape as Provider/@Name — not a nested child element.
         let path = self.path.as_slice();
         match path {
             [event, system, name] if event == "Event" && system == "System" => {
@@ -704,30 +867,26 @@ fn format_guid(raw: &[u8]) -> String {
     )
 }
 
-fn format_sid(raw: &[u8]) -> Result<String> {
-    if raw.len() < 8 {
-        return Err("SID is truncated");
+/// `raw` must be exactly `N` bytes long.
+fn array<const N: usize>(raw: &[u8]) -> [u8; N] {
+    let mut out = [0; N];
+    out.copy_from_slice(raw);
+    out
+}
+
+/// A SID whose length matches its sub-authority count exactly.
+fn format_sid(raw: &[u8]) -> Option<String> {
+    let count = usize::from(*raw.get(1)?);
+    if raw.len() != 8 + count * 4 {
+        return None;
     }
-    let revision = raw[0];
-    let count = usize::from(raw[1]);
-    let needed = 8usize
-        .checked_add(count.checked_mul(4).ok_or("SID count overflow")?)
-        .ok_or("SID size overflow")?;
-    if raw.len() < needed {
-        return Err("SID is truncated");
-    }
-    let authority = u64::from(raw[7])
-        | u64::from(raw[6]) << 8
-        | u64::from(raw[5]) << 16
-        | u64::from(raw[4]) << 24
-        | u64::from(raw[3]) << 32
-        | u64::from(raw[2]) << 40;
-    let mut out = format!("S-{revision}-{authority}");
-    for index in 0..count {
-        let at = 8 + index * 4;
-        let sub = u32::from_le_bytes([raw[at], raw[at + 1], raw[at + 2], raw[at + 3]]);
+    let authority = raw[2..8]
+        .iter()
+        .fold(0_u64, |sum, byte| sum << 8 | u64::from(*byte));
+    let mut out = format!("S-{}-{authority}", raw[0]);
+    for sub in raw[8..].chunks_exact(4) {
         out.push('-');
-        out.push_str(&sub.to_string());
+        out.push_str(&u32::from_le_bytes(array(sub)).to_string());
     }
-    Ok(out)
+    Some(out)
 }

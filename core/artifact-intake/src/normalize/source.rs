@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::types::OffsetStatus;
+use super::types::{NormalizedEvent, OffsetStatus};
 
 /// How a source reference was formed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +84,9 @@ pub enum SourceValidationError {
     /// Negative or otherwise invalid offset.
     #[error("invalid source offset")]
     InvalidOffset,
+    /// An unavailable offset without an explanation.
+    #[error("missing reason for an unavailable source offset")]
+    MissingOffsetReason,
     /// Offset beyond the source artifact size.
     #[error("source offset beyond artifact")]
     OffsetBeyondArtifact,
@@ -146,15 +149,14 @@ pub fn validate_source_reference(
                 }
             }
         }
-        (OffsetStatus::Exact | OffsetStatus::Calculated, None) => {
-            return Err(SourceValidationError::InvalidOffset);
+        (OffsetStatus::Unavailable, None) => {
+            let reason = reference.offset_unavailable_reason.as_deref();
+            if reason.map_or(true, |text| text.trim().is_empty()) {
+                return Err(SourceValidationError::MissingOffsetReason);
+            }
         }
-        (OffsetStatus::Invalid, _) => return Err(SourceValidationError::InvalidOffset),
-        (OffsetStatus::Unavailable | OffsetStatus::Approximate, None) => {}
-        (OffsetStatus::Unavailable, Some(_)) => {
-            // An offset marked unavailable must not carry a fabricated numeric offset.
-            return Err(SourceValidationError::InvalidOffset);
-        }
+        // A located record needs its offset, and an unavailable one must not carry a number.
+        _ => return Err(SourceValidationError::InvalidOffset),
     }
     if reference.reference_status == ReferenceStatus::Valid
         && (reference.source_offset.is_none() && reference.raw_record_hash.is_none())
@@ -162,6 +164,53 @@ pub fn validate_source_reference(
         return Err(SourceValidationError::InvalidArtifactReference(
             "valid reference requires offset or raw_record_hash".into(),
         ));
+    }
+    Ok(())
+}
+
+/// Validate a normalized event before it is stored or exported.
+///
+/// `source_event_id` is the event ID the source provided, when that is known.
+///
+/// # Errors
+/// Returns [`SourceValidationError`] when the event lost an identifier the source provided or
+/// disagrees with its own source reference.
+pub fn validate_normalized_event(
+    event: &NormalizedEvent,
+    source_event_id: Option<&str>,
+    artifact_size: Option<u64>,
+) -> Result<(), SourceValidationError> {
+    let reference = &event.source_reference;
+    validate_source_reference(reference, artifact_size)?;
+    if source_event_id.is_some() && event.event_id.is_none() {
+        return Err(SourceValidationError::MissingEventId);
+    }
+    if reference.record_id.is_some() && event.record_id.is_none() {
+        return Err(SourceValidationError::MissingRecordId);
+    }
+    let differs = |field: &str| {
+        Err(SourceValidationError::InvalidArtifactReference(format!(
+            "{field} differs between the event and its source reference"
+        )))
+    };
+    if event.source_artifact_id != reference.source_artifact_id
+        || event.source_sha256 != reference.source_sha256
+    {
+        return differs("source artifact");
+    }
+    if (
+        event.source_offset,
+        event.source_length,
+        event.offset_status,
+    ) != (
+        reference.source_offset,
+        reference.source_length,
+        reference.offset_status,
+    ) {
+        return differs("source range");
+    }
+    if event.raw_record_hash != reference.raw_record_hash {
+        return differs("raw record hash");
     }
     Ok(())
 }

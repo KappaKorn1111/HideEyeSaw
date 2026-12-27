@@ -4,6 +4,8 @@
 // Each test binary uses a different part of this module.
 #![allow(dead_code, unreachable_pub)]
 
+pub mod events;
+
 use hideeyesaw_artifact_intake::custody::read_chain;
 use hideeyesaw_artifact_intake::{
     intake, AuthorizationScope, IntakeBundle, IntakeConfig, IntakeRequest, IntakeState,
@@ -372,22 +374,31 @@ const CHUNK: usize = 4_096;
 
 /// Build a one-chunk EVTX file with valid checksums.
 pub fn evtx_of(events: &[Event]) -> Vec<u8> {
-    evtx_with(events, binary_xml)
+    let bodies: Vec<_> = events
+        .iter()
+        .map(|event| {
+            (event.id, event.time, |out: &mut Vec<u8>| {
+                binary_xml(out, event);
+            })
+        })
+        .collect();
+    evtx_with(&bodies)
 }
 
 /// One record with arbitrary binary XML and valid checksums.
 pub fn raw_evtx(xml: &[u8]) -> Vec<u8> {
-    evtx_with(&[Event::new(1)], |chunk, _| chunk.extend(xml))
+    evtx_with(&[(1, EVENT_TIME, |out: &mut Vec<u8>| out.extend(xml))])
 }
 
-fn evtx_with(events: &[Event], write_xml: impl Fn(&mut Vec<u8>, &Event)) -> Vec<u8> {
+/// Records given as header id, header time, and a writer of their binary XML into the chunk.
+pub fn evtx_with(records: &[(u64, u64, impl Fn(&mut Vec<u8>))]) -> Vec<u8> {
     let mut chunk = vec![0_u8; 512];
-    for event in events {
+    for (id, time, write_xml) in records {
         let start = chunk.len();
         chunk.extend([0x2a, 0x2a, 0, 0, 0, 0, 0, 0]);
-        chunk.extend(event.id.to_le_bytes());
-        chunk.extend(event.time.to_le_bytes());
-        write_xml(&mut chunk, event);
+        chunk.extend(id.to_le_bytes());
+        chunk.extend(time.to_le_bytes());
+        write_xml(&mut chunk);
         let size = len32(&chunk[start..]) + 4;
         chunk.extend(size.to_le_bytes());
         chunk[start + 4..start + 8].copy_from_slice(&size.to_le_bytes());
@@ -401,7 +412,7 @@ fn evtx_with(events: &[Event], write_xml: impl Fn(&mut Vec<u8>, &Event)) -> Vec<
 
     let mut file = vec![0_u8; CHUNK];
     file[..8].copy_from_slice(b"ElfFile\0");
-    file[24..32].copy_from_slice(&(events.len() as u64 + 1).to_le_bytes());
+    file[24..32].copy_from_slice(&(records.len() as u64 + 1).to_le_bytes());
     file[32..36].copy_from_slice(&128_u32.to_le_bytes());
     file[36..38].copy_from_slice(&1_u16.to_le_bytes());
     file[38..40].copy_from_slice(&3_u16.to_le_bytes());
@@ -446,7 +457,6 @@ fn binary_xml(out: &mut Vec<u8>, event: &Event) {
         text(out, value);
         out.push(0x04);
     }
-    // Attribute values are read while Execution is the leaf path element (length 3).
     open(
         out,
         "Execution",
@@ -478,7 +488,7 @@ fn open(out: &mut Vec<u8>, name: &str, attributes: &[(&str, &str)]) {
     }
 }
 
-fn inline_name(out: &mut Vec<u8>, name: &str) {
+pub fn inline_name(out: &mut Vec<u8>, name: &str) {
     let offset = len32(out) + 4;
     out.extend(offset.to_le_bytes());
     out.extend([0; 6]);

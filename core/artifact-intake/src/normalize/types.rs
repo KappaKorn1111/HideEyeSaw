@@ -60,11 +60,11 @@ pub enum OffsetStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimestampQuality {
-    /// Exact FILETIME from the record header, converted to UTC.
+    /// Taken from the event's own `TimeCreated/@SystemTime`, converted to UTC.
     Exact,
     /// Approximate.
     Approximate,
-    /// Inferred (must be labeled; never silently presented as exact).
+    /// The event has no `SystemTime`; this is the time the record was written.
     Inferred,
     /// Timestamp missing.
     Unknown,
@@ -225,6 +225,8 @@ pub struct NormalizedEvent {
     pub normalized_event_id: String,
     /// Source artifact id.
     pub source_artifact_id: String,
+    /// SHA-256 of the source EVTX artifact.
+    pub source_sha256: String,
     /// Schema contract version.
     pub schema_version: String,
     /// Channel when available.
@@ -257,8 +259,10 @@ pub struct NormalizedEvent {
     pub offset_unavailable_reason: Option<String>,
     /// UTC timestamp string when available.
     pub time_created: Option<String>,
-    /// Original FILETIME ticks when available.
+    /// Original FILETIME ticks behind `time_created`.
     pub time_created_filetime: Option<u64>,
+    /// FILETIME ticks in the record header: when the record was written to the log.
+    pub record_written_filetime: Option<u64>,
     /// Timestamp quality.
     pub timestamp_quality: TimestampQuality,
     /// Computer when available.
@@ -275,6 +279,8 @@ pub struct NormalizedEvent {
     pub related_activity_id: Option<String>,
     /// Event data fields (never treated as authoritative over raw bytes).
     pub event_data: Vec<EventDataEntry>,
+    /// Source values with no field of their own, named by element path.
+    pub other_fields: Vec<EventDataEntry>,
     /// Rendered message when present in the record; never a substitute for event_data.
     pub rendered_message: Option<String>,
     /// Forensic source reference string.
@@ -306,6 +312,8 @@ pub struct EvtxParseResult {
     pub schema_version: String,
     /// Parse request id.
     pub parse_request_id: String,
+    /// Case the parse was authorized in. Exports are authorized in the same case.
+    pub case_id: String,
     /// Source artifact id.
     pub source_artifact_id: String,
     /// Source SHA-256 of the EVTX bytes parsed.

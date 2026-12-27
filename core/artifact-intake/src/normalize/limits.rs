@@ -10,7 +10,7 @@ pub struct ParserLimits {
     pub max_evtx_file_size_bytes: u64,
     /// Maximum record count.
     pub max_record_count: u64,
-    /// Maximum event-data payload size per record (decoded chars).
+    /// Maximum decoded size per record of all event-data and other field names and values.
     pub max_event_data_size: u64,
     /// Maximum rendered-message size per record.
     pub max_rendered_message_size: u64,
@@ -22,7 +22,7 @@ pub struct ParserLimits {
     pub max_output_record_count: u64,
     /// Maximum export size in bytes.
     pub max_export_size_bytes: u64,
-    /// Maximum concurrent parsing jobs sharing one workspace guard.
+    /// Maximum concurrent parsing jobs in one workspace, across processes.
     pub max_concurrent_parsing_jobs: u32,
 }
 
@@ -41,7 +41,7 @@ impl ParserLimits {
             max_record_count: 500_000,
             max_event_data_size: 65_536,
             max_rendered_message_size: 16_384,
-            max_parser_memory_bytes: 256 * 1024 * 1024,
+            max_parser_memory_bytes: 512 * 1024 * 1024,
             max_processing_time_seconds: 300,
             max_output_record_count: 500_000,
             max_export_size_bytes: 256 * 1024 * 1024,

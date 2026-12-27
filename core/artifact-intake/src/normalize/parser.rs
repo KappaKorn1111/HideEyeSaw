@@ -1,32 +1,29 @@
-//! EVTX normalize parser interface.
+//! EVTX framing, record normalization, and accounting for every byte that was not parsed.
 
 use chrono::Utc;
-use hideeyesaw_policy::{
-    content_scope, Action, AuthorizationServices, Caller, EnforcementPoint, ResourceAttributes,
-    ResourceType,
-};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
-use std::cell::Cell;
+use serde_json::{json, Value};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use thiserror::Error;
 
 use crate::error::clip;
-use crate::formats::binxml::{decode_event, EventDataEncoding};
-use crate::hash::sha256_hex;
+use crate::formats::binxml::{
+    decode_event, EventDataEncoding, EventDataField, ValueLimits, EVENT_DATA_LIMIT,
+    FIELD_COUNT_LIMIT, MESSAGE_LIMIT,
+};
 use crate::normalize::audit::{ParserAuditEvent, ParserAuditKind};
 use crate::normalize::identity::{
     config_fingerprint, normalized_event_id, raw_record_hash, NORMALIZATION_VERSION, PARSER_NAME,
     PARSER_VERSION, SCHEMA_VERSION,
 };
 use crate::normalize::limits::ParserLimits;
-use crate::normalize::ordering::sort_normalized_events;
-use crate::normalize::source::{
-    validate_source_reference, ReferenceKind, ReferenceStatus, SourceReference,
-};
+use crate::normalize::ordering::compare_normalized_events;
+use crate::normalize::source::{validate_normalized_event, SourceReference};
 use crate::normalize::types::{
     EventDataEncodingLabel, EventDataEntry, EvtxParseResult, IntegrityStatus, NormalizedEvent,
-    OffsetStatus, ParseStatus, ParserError, ParserErrorState, ParserRecoverability, ParserSeverity,
+    ParseStatus, ParserError, ParserErrorState, ParserRecoverability, ParserSeverity,
     ResourceLimitStatus, TimestampQuality,
 };
 
@@ -37,17 +34,20 @@ const FILE_HEADER_LEN: usize = 128;
 const HEADER_BLOCK_LEN: usize = 4_096;
 const CHUNK_LEN: usize = 65_536;
 const CHUNK_HEADER_LEN: usize = 512;
+const RECORD_HEADER_LEN: usize = 24;
 const RECORD_MIN_LEN: usize = 28;
 const FILE_DIRTY: u32 = 1;
 const CHUNK_NO_CRC: u32 = 4;
 const FILETIME_MAX: u64 = 2_650_467_744_000_000_000;
+/// Accounted size of an error and its audit event.
+const ERROR_COST: usize = 2_048;
 
 /// Authorization and identity for a parse request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParseRequest {
     /// Artifact id (must already be known to HideEyeSaw).
     pub artifact_id: String,
-    /// Human-readable source reference (path or vault locator); never executed.
+    /// Human-readable source reference (path or vault locator); never opened or executed.
     pub source_artifact_reference: String,
     /// Declared SHA-256 of the EVTX bytes (optional; verified when present).
     pub declared_sha256: Option<String>,
@@ -74,7 +74,7 @@ pub struct ParseConfig {
     pub stop_on_record_failure: bool,
     /// Cooperative cancellation flag checked between records.
     #[serde(skip)]
-    pub cancelled: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pub cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl Default for ParseConfig {
@@ -90,1051 +90,816 @@ impl Default for ParseConfig {
     }
 }
 
-/// Errors that prevent returning an [`EvtxParseResult`].
-#[derive(Debug, Error)]
-pub enum NormalizeError {
-    /// Authorization denied.
-    #[error(transparent)]
-    Unauthorized(#[from] hideeyesaw_policy::AuthError),
-    /// Request validation failure.
-    #[error("invalid parse request: {0}")]
-    InvalidRequest(String),
+/// What a parse has to work with.
+pub(super) enum Source<'a> {
+    Bytes(&'a [u8]),
+    /// The recorded size is over the limit, so the content was not read.
+    TooLarge,
+    /// The vault holds the artifact in quarantine and did not release it.
+    Quarantined,
+    /// The stored content no longer matches its recorded hash.
+    Altered,
+    /// Every parsing job slot is taken.
+    Busy,
 }
 
-struct MemoryGuard {
-    max: u64,
-    used: Cell<u64>,
-}
-
-impl MemoryGuard {
-    fn charge(&self, bytes: u64) -> Result<(), ()> {
-        let total = self.used.get().saturating_add(bytes);
-        if total > self.max {
-            return Err(());
-        }
-        self.used.set(total);
-        Ok(())
-    }
-}
-
-/// Parse and normalize an authorized EVTX byte stream.
-///
-/// The original `evtx_bytes` slice is never modified. Content is never executed.
-///
-/// # Errors
-/// Returns [`NormalizeError`] when authorization fails or the request is invalid.
-/// Structural EVTX failures return an [`EvtxParseResult`] with a non-complete status.
-pub fn parse_evtx_normalize(
-    request: &ParseRequest,
-    evtx_bytes: &[u8],
-    config: &ParseConfig,
-    authorization: &AuthorizationServices,
-) -> Result<EvtxParseResult, NormalizeError> {
-    validate_request(request)?;
-    let parse_request_id = uuid::Uuid::now_v7().to_string();
-    let measured = sha256_hex(evtx_bytes);
-    let mut audit = Vec::new();
-
-    authorize_parse(request, authorization, &measured)?;
-
-    audit.push(ParserAuditEvent::new(
-        &parse_request_id,
-        &request.artifact_id,
-        ParserAuditKind::ParseStarted,
-        &request.actor_id,
-        "authorized EVTX normalize started",
-        Map::from_iter([
-            ("source_sha256".into(), json!(measured)),
-            (
-                "source_reference".into(),
-                json!(clip(&request.source_artifact_reference)),
-            ),
-        ]),
-    ));
-
-    let integrity = match &request.declared_sha256 {
-        Some(declared) if declared == &measured => IntegrityStatus::Verified,
-        Some(_) => {
-            audit.push(ParserAuditEvent::new(
-                &parse_request_id,
-                &request.artifact_id,
-                ParserAuditKind::IntegrityMismatch,
-                &request.actor_id,
-                "declared source hash does not match measured bytes",
-                Map::new(),
-            ));
-            let mut result = base_result(
-                &parse_request_id,
-                request,
-                &measured,
-                config,
-                IntegrityStatus::Mismatch,
-            );
-            result.parse_status = ParseStatus::Failed;
-            result.errors.push(make_error(
-                &parse_request_id,
-                request,
-                "integrity_mismatch",
-                "declared source SHA-256 does not match measured EVTX bytes",
-                None,
-                None,
-                None,
-                ParserErrorState::IntegrityFailure,
-                ParserSeverity::Critical,
-                ParserRecoverability::NonRecoverable,
-            ));
-            result.error_count = 1;
-            result.audit_events = audit;
-            result.completed_at = Utc::now();
-            return Ok(result);
-        }
-        None => IntegrityStatus::Unverified,
-    };
-
-    let mut result = base_result(&parse_request_id, request, &measured, config, integrity);
-    let started = Instant::now();
-    let memory = MemoryGuard {
-        max: config.limits.max_parser_memory_bytes,
-        used: Cell::new(evtx_bytes.len() as u64),
-    };
-
-    if evtx_bytes.len() as u64 > config.limits.max_evtx_file_size_bytes {
-        return Ok(resource_stop(
-            result,
-            audit,
-            request,
-            &parse_request_id,
-            "max_evtx_file_size_bytes",
-            "EVTX file exceeds max_evtx_file_size_bytes",
-        ));
-    }
-
-    if let Err(err) = parse_file(
-        evtx_bytes,
-        request,
-        config,
-        &parse_request_id,
-        &measured,
-        &memory,
-        started,
-        &mut result,
-        &mut audit,
-    ) {
-        match err {
-            RunStop::Resource { code, message } => {
-                return Ok(resource_stop(
-                    result,
-                    audit,
-                    request,
-                    &parse_request_id,
-                    code,
-                    message,
-                ));
-            }
-            RunStop::Cancelled => {
-                result.parse_status = ParseStatus::Cancelled;
-                result.warnings.push("parse cancelled".into());
-            }
-            RunStop::File { message, code } => {
-                result.parse_status = if result.successfully_parsed_count > 0 {
-                    ParseStatus::Partial
-                } else {
-                    ParseStatus::Failed
-                };
-                result.errors.push(make_error(
-                    &parse_request_id,
-                    request,
-                    code,
-                    &message,
-                    None,
-                    None,
-                    None,
-                    ParserErrorState::FileFailure,
-                    ParserSeverity::Error,
-                    ParserRecoverability::NonRecoverable,
-                ));
-                result.error_count = result.errors.len() as u64;
-            }
-        }
-    }
-
-    finalize_status(&mut result);
-    if config.deterministic_order {
-        result.records = sort_normalized_events(std::mem::take(&mut result.records));
-    }
-    audit.push(ParserAuditEvent::new(
-        &parse_request_id,
-        &request.artifact_id,
-        ParserAuditKind::ParseCompleted,
-        &request.actor_id,
-        format!("parse finished as {}", result.parse_status.as_str()),
-        Map::from_iter([
-            ("parse_status".into(), json!(result.parse_status.as_str())),
-            ("record_count".into(), json!(result.record_count)),
-            (
-                "successfully_parsed_count".into(),
-                json!(result.successfully_parsed_count),
-            ),
-            (
-                "failed_record_count".into(),
-                json!(result.failed_record_count),
-            ),
-            (
-                "skipped_record_count".into(),
-                json!(result.skipped_record_count),
-            ),
-        ]),
-    ));
-    result.audit_events = audit;
-    result.warning_count = result.warnings.len() as u64
-        + result
-            .records
-            .iter()
-            .map(|r| r.normalization_warnings.len() as u64)
-            .sum::<u64>();
-    result.error_count = result.errors.len() as u64;
-    result.completed_at = Utc::now();
-    // Original bytes are borrowed only; caller retains the artifact unchanged.
-    let _ = evtx_bytes;
-    Ok(result)
-}
-
-enum RunStop {
-    Resource { code: &'static str, message: String },
-    File { code: &'static str, message: String },
+/// Why a parse ended before the end of the file.
+enum Stop {
+    Resource(&'static str),
     Cancelled,
+    RecordFailure,
 }
 
-fn validate_request(request: &ParseRequest) -> Result<(), NormalizeError> {
-    if request.artifact_id.trim().is_empty() {
-        return Err(NormalizeError::InvalidRequest(
-            "artifact_id required".into(),
-        ));
-    }
-    if request.case_id.trim().is_empty() {
-        return Err(NormalizeError::InvalidRequest("case_id required".into()));
-    }
-    if request.actor_id.trim().is_empty() {
-        return Err(NormalizeError::InvalidRequest("actor_id required".into()));
-    }
-    Ok(())
-}
+type Flow = Result<(), Stop>;
 
-fn authorize_parse(
-    request: &ParseRequest,
-    authorization: &AuthorizationServices,
-    measured: &str,
-) -> Result<(), NormalizeError> {
-    let caller = match &request.approval_id {
-        Some(id) => Caller::with_approval(&request.actor_id, id),
-        None => Caller::from(request.actor_id.as_str()),
-    };
-    let resource = ResourceAttributes::new(
-        ResourceType::Evidence,
-        request.artifact_id.clone(),
-        "normalized",
-        chrono::DateTime::UNIX_EPOCH,
-    )
-    .in_case(&request.case_id);
-    let described = json!({
-        "action": "evtx.normalize",
-        "artifact_id": request.artifact_id,
-        "source_sha256": measured,
-    });
-    authorization.authorize(
-        &caller,
-        Action::EvidenceInspect,
-        resource,
-        &[content_scope(&described)?],
-        "evtx.normalize",
-        EnforcementPoint::Intake,
-    )?;
-    Ok(())
-}
-
-fn base_result(
-    parse_request_id: &str,
-    request: &ParseRequest,
-    measured: &str,
-    config: &ParseConfig,
-    integrity: IntegrityStatus,
-) -> EvtxParseResult {
-    EvtxParseResult {
-        schema_version: SCHEMA_VERSION.into(),
-        parse_request_id: parse_request_id.into(),
-        source_artifact_id: request.artifact_id.clone(),
-        source_sha256: measured.into(),
-        parser_name: PARSER_NAME.into(),
-        parser_version: PARSER_VERSION.into(),
-        normalization_version: NORMALIZATION_VERSION.into(),
-        parse_status: ParseStatus::Complete,
-        record_count: 0,
-        successfully_parsed_count: 0,
-        failed_record_count: 0,
-        skipped_record_count: 0,
-        warning_count: 0,
-        error_count: 0,
-        records: Vec::new(),
-        errors: Vec::new(),
-        warnings: Vec::new(),
-        resource_limit_status: ResourceLimitStatus::WithinLimits,
-        integrity_status: integrity,
-        active_limits: config.limits.clone(),
-        last_successful_sequence: None,
-        first_failed_sequence: None,
-        audit_events: Vec::new(),
-        completed_at: Utc::now(),
-    }
-}
-
-fn resource_stop(
-    mut result: EvtxParseResult,
-    mut audit: Vec<ParserAuditEvent>,
-    request: &ParseRequest,
-    parse_request_id: &str,
-    code: &str,
-    message: impl Into<String>,
-) -> EvtxParseResult {
-    let message = message.into();
-    result.parse_status = ParseStatus::ResourceLimited;
-    result.resource_limit_status = ResourceLimitStatus::Exceeded;
-    result.errors.push(make_error(
-        parse_request_id,
-        request,
-        code,
-        &message,
-        None,
-        None,
-        None,
-        ParserErrorState::ResourceFailure,
-        ParserSeverity::Error,
-        ParserRecoverability::NonRecoverable,
-    ));
-    result.error_count = result.errors.len() as u64;
-    audit.push(ParserAuditEvent::new(
-        parse_request_id,
-        &request.artifact_id,
-        ParserAuditKind::ResourceLimited,
-        &request.actor_id,
-        message,
-        Map::from_iter([("limit".into(), json!(code))]),
-    ));
-    finalize_status(&mut result);
-    result.audit_events = audit;
-    result.completed_at = Utc::now();
-    result
-}
-
-fn finalize_status(result: &mut EvtxParseResult) {
-    if matches!(
-        result.parse_status,
-        ParseStatus::Cancelled | ParseStatus::ResourceLimited | ParseStatus::Quarantined
-    ) {
-        return;
-    }
-    if result.failed_record_count > 0
-        || result.skipped_record_count > 0
-        || !result.errors.is_empty()
-    {
-        if result.successfully_parsed_count > 0 {
-            result.parse_status = ParseStatus::Partial;
-        } else if result.parse_status == ParseStatus::Complete {
-            result.parse_status = ParseStatus::Failed;
-        }
-    } else if result.record_count == result.successfully_parsed_count {
-        result.parse_status = ParseStatus::Complete;
-    }
-    // Fortress: never claim complete when failures/skips exist.
-    if result.parse_status == ParseStatus::Complete
-        && (result.failed_record_count > 0
-            || result.skipped_record_count > 0
-            || result.error_count > 0)
-    {
-        result.parse_status = ParseStatus::Partial;
-    }
-}
-
-fn parse_file(
-    bytes: &[u8],
-    request: &ParseRequest,
-    config: &ParseConfig,
-    parse_request_id: &str,
-    measured: &str,
-    memory: &MemoryGuard,
-    started: Instant,
-    result: &mut EvtxParseResult,
-    audit: &mut Vec<ParserAuditEvent>,
-) -> Result<(), RunStop> {
-    if bytes.len() < HEADER_BLOCK_LEN {
-        return Err(RunStop::File {
-            code: "truncated_header",
-            message: "truncated EVTX header".into(),
-        });
-    }
-    if !bytes.starts_with(EVTX_MAGIC) {
-        return Err(RunStop::File {
-            code: "missing_magic",
-            message: "missing ElfFile magic".into(),
-        });
-    }
-    let minor = u16_at(bytes, 36);
-    let major = u16_at(bytes, 38);
-    if major != 3 || minor > 2 {
-        return Err(RunStop::File {
-            code: "unsupported_version",
-            message: format!("unsupported EVTX version {major}.{minor}"),
-        });
-    }
-    if u32_at(bytes, 32) as usize != FILE_HEADER_LEN
-        || usize::from(u16_at(bytes, 40)) != HEADER_BLOCK_LEN
-    {
-        return Err(RunStop::File {
-            code: "invalid_header_size",
-            message: "invalid EVTX header size".into(),
-        });
-    }
-    let dirty = u32_at(bytes, 120) & FILE_DIRTY != 0;
-    if crc32fast::hash(&bytes[..120]) != u32_at(bytes, 124) {
-        if dirty {
-            result
-                .warnings
-                .push("EVTX file header checksum mismatch (dirty file)".into());
-        } else {
-            return Err(RunStop::File {
-                code: "header_checksum",
-                message: "EVTX file header checksum mismatch".into(),
-            });
-        }
-    }
-    if dirty {
-        result
-            .warnings
-            .push("EVTX file is flagged dirty; header counts may be stale".into());
-    }
-
-    let declared_chunks = usize::from(u16_at(bytes, 42));
-    let body = &bytes[HEADER_BLOCK_LEN..];
-    if body.len() / CHUNK_LEN < declared_chunks && !dirty {
-        return Err(RunStop::File {
-            code: "truncated_file",
-            message: "EVTX file is shorter than its chunk count".into(),
-        });
-    }
-    let whole_chunks = body.len() / CHUNK_LEN;
-    if whole_chunks < declared_chunks {
-        unparsed_range(
-            result,
-            request,
-            parse_request_id,
-            "missing_chunks",
-            &format!("dirty EVTX file declares {declared_chunks} chunks but holds {whole_chunks}"),
-            None,
-        );
-    }
-    let trailing = body.len() % CHUNK_LEN;
-    if trailing != 0 {
-        unparsed_range(
-            result,
-            request,
-            parse_request_id,
-            "trailing_bytes",
-            "trailing bytes after the last whole EVTX chunk were not parsed",
-            Some((bytes.len() - trailing, trailing)),
-        );
-    }
-
-    let fingerprint = config_fingerprint(
-        config.include_event_data,
-        config.include_rendered_message,
-        config.limits.max_event_data_size,
-        config.limits.max_rendered_message_size,
-    );
-    let mut sequence = 0_u64;
-
-    for (index, chunk) in body.chunks_exact(CHUNK_LEN).enumerate() {
-        check_time(started, config)?;
-        check_cancelled(config)?;
-        if chunk.starts_with(CHUNK_MAGIC) {
-            let offset = HEADER_BLOCK_LEN + index * CHUNK_LEN;
-            parse_chunk(
-                chunk,
-                offset,
-                dirty,
-                bytes.len() as u64,
-                request,
-                config,
-                parse_request_id,
-                measured,
-                &fingerprint,
-                memory,
-                started,
-                &mut sequence,
-                result,
-                audit,
-            )?;
-        } else if index < declared_chunks {
-            return Err(RunStop::File {
-                code: "missing_chunk_magic",
-                message: format!("chunk {index} has no ElfChnk magic"),
-            });
-        } else if chunk.iter().any(|b| *b != 0) {
-            unparsed_range(
-                result,
-                request,
-                parse_request_id,
-                "unrecognized_chunk",
-                &format!("unrecognized data in chunk slot {index} was not parsed"),
-                Some((HEADER_BLOCK_LEN + index * CHUNK_LEN, CHUNK_LEN)),
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Report source bytes that could not be parsed. The error keeps the parse from being complete.
-fn unparsed_range(
-    result: &mut EvtxParseResult,
-    request: &ParseRequest,
-    parse_request_id: &str,
-    code: &str,
-    message: &str,
-    range: Option<(usize, usize)>,
-) {
-    result.errors.push(make_error(
-        parse_request_id,
-        request,
-        code,
-        message,
-        None,
-        range.map(|(offset, _)| offset as u64),
-        range.map(|(_, length)| length as u64),
-        ParserErrorState::FileFailure,
-        ParserSeverity::Error,
-        ParserRecoverability::Recoverable,
-    ));
-}
-
-fn parse_chunk(
-    chunk: &[u8],
-    chunk_offset: usize,
-    dirty: bool,
-    artifact_size: u64,
-    request: &ParseRequest,
-    config: &ParseConfig,
-    parse_request_id: &str,
-    measured: &str,
-    fingerprint: &str,
-    memory: &MemoryGuard,
-    started: Instant,
-    sequence: &mut u64,
-    result: &mut EvtxParseResult,
-    audit: &mut Vec<ParserAuditEvent>,
-) -> Result<(), RunStop> {
-    let free_space = u32_at(chunk, 48) as usize;
-    if !(CHUNK_HEADER_LEN..=CHUNK_LEN).contains(&free_space) {
-        return Err(RunStop::File {
-            code: "invalid_free_space",
-            message: format!("chunk at offset {chunk_offset} has an invalid free-space offset"),
-        });
-    }
-    if u32_at(chunk, 120) & CHUNK_NO_CRC == 0 {
-        let mut header = crc32fast::Hasher::new();
-        header.update(&chunk[..120]);
-        header.update(&chunk[128..CHUNK_HEADER_LEN]);
-        if header.finalize() != u32_at(chunk, 124)
-            || crc32fast::hash(&chunk[CHUNK_HEADER_LEN..free_space]) != u32_at(chunk, 52)
-        {
-            if dirty {
-                result.warnings.push(format!(
-                    "checksum mismatch in chunk at offset {chunk_offset}"
-                ));
-            } else {
-                return Err(RunStop::File {
-                    code: "chunk_checksum",
-                    message: format!("checksum mismatch in chunk at offset {chunk_offset}"),
-                });
-            }
-        }
-    }
-
-    let mut at = CHUNK_HEADER_LEN;
-    while at < free_space {
-        check_time(started, config)?;
-        check_cancelled(config)?;
-        let record = &chunk[at..free_space];
-        let record_offset = chunk_offset + at;
-        if record.len() < RECORD_MIN_LEN || !record.starts_with(RECORD_MAGIC) {
-            fail_record(
-                result,
-                audit,
-                request,
-                parse_request_id,
-                *sequence,
-                None,
-                Some(record_offset as u64),
-                None,
-                "corrupted_record",
-                format!("corrupted EVTX record at offset {record_offset}"),
-                true,
-            )?;
-            if config.stop_on_record_failure {
-                return Err(RunStop::File {
-                    code: "corrupted_record",
-                    message: format!("corrupted EVTX record at offset {record_offset}"),
-                });
-            }
-            // Cannot continue scanning this chunk safely without a valid size.
-            return Err(RunStop::File {
-                code: "corrupted_record",
-                message: format!("corrupted EVTX record at offset {record_offset}"),
-            });
-        }
-        let size = u32_at(record, 4) as usize;
-        if !(RECORD_MIN_LEN..=record.len()).contains(&size)
-            || u32_at(record, size - 4) as usize != size
-        {
-            fail_record(
-                result,
-                audit,
-                request,
-                parse_request_id,
-                *sequence,
-                Some(u64_at(record, 8)),
-                Some(record_offset as u64),
-                None,
-                "invalid_record_length",
-                format!("invalid EVTX record length at offset {record_offset}"),
-                true,
-            )?;
-            return Err(RunStop::File {
-                code: "invalid_record_length",
-                message: format!("invalid EVTX record length at offset {record_offset}"),
-            });
-        }
-
-        if result.record_count >= config.limits.max_record_count {
-            return Err(RunStop::Resource {
-                code: "max_record_count",
-                message: "EVTX record count exceeds max_record_count".into(),
-            });
-        }
-
-        // Binary XML name/template offsets are absolute within the EVTX chunk, so decode
-        // against the chunk (not a record-only slice).
-        match normalize_record(
-            chunk,
-            at,
-            size,
-            record_offset as u64,
-            size as u64,
-            artifact_size,
-            *sequence,
-            request,
-            config,
-            measured,
-            fingerprint,
-            memory,
-        ) {
-            Ok(event) => {
-                if result.successfully_parsed_count >= config.limits.max_output_record_count {
-                    result.skipped_record_count += 1;
-                    result.record_count += 1;
-                    result.warnings.push(format!(
-                        "record sequence {} skipped: max_output_record_count reached",
-                        *sequence
-                    ));
-                    if result.first_failed_sequence.is_none() {
-                        result.first_failed_sequence = Some(*sequence);
-                    }
-                } else {
-                    if memory.charge(estimate_event_cost(&event)).is_err() {
-                        return Err(RunStop::Resource {
-                            code: "max_parser_memory_bytes",
-                            message: "accounted parser memory exceeds max_parser_memory_bytes"
-                                .into(),
-                        });
-                    }
-                    result.last_successful_sequence = Some(*sequence);
-                    result.successfully_parsed_count += 1;
-                    result.record_count += 1;
-                    result.records.push(event);
-                }
-            }
-            Err(RecordFail {
-                record_id,
-                code,
-                message,
-                recoverable,
-            }) => {
-                fail_record(
-                    result,
-                    audit,
-                    request,
-                    parse_request_id,
-                    *sequence,
-                    record_id,
-                    Some(record_offset as u64),
-                    Some(size as u64),
-                    code,
-                    message,
-                    recoverable,
-                )?;
-                if config.stop_on_record_failure || !recoverable {
-                    return Err(RunStop::File {
-                        code,
-                        message: clip(&format!("record failure at offset {record_offset}")),
-                    });
-                }
-            }
-        }
-        *sequence += 1;
-        at += size;
-    }
-    Ok(())
-}
-
-struct RecordFail {
-    record_id: Option<u64>,
+struct RecordFailure {
     code: &'static str,
     message: String,
-    recoverable: bool,
 }
 
-fn normalize_record(
-    chunk: &[u8],
-    record_at: usize,
-    record_size: usize,
-    offset: u64,
-    size: u64,
-    artifact_size: u64,
-    sequence: u64,
+/// Parse `source` and account for everything in it. Never panics.
+pub(super) fn run(
     request: &ParseRequest,
+    source: &Source<'_>,
+    sha256: &str,
     config: &ParseConfig,
-    measured: &str,
-    fingerprint: &str,
-    memory: &MemoryGuard,
-) -> Result<NormalizedEvent, RecordFail> {
-    let raw = &chunk[record_at..record_at + record_size];
-    let number_in_file = u64_at(raw, 8);
-    let filetime = u64_at(raw, 16);
-    let (time_created, timestamp_quality) = match filetime_to_rfc3339(filetime) {
-        Some(ts) => (Some(ts), TimestampQuality::Exact),
-        None if filetime == 0 => (None, TimestampQuality::Unknown),
-        None => (None, TimestampQuality::Invalid),
-    };
+    parse_request_id: &str,
+) -> EvtxParseResult {
+    let mut run = Run::new(request, sha256, config, parse_request_id);
+    match source {
+        Source::Bytes(bytes) => run.bytes(bytes),
+        Source::TooLarge => run.stop(&Stop::Resource("max_evtx_file_size_bytes"), None),
+        Source::Busy => run.stop(&Stop::Resource("max_concurrent_parsing_jobs"), None),
+        Source::Quarantined => {
+            run.result.integrity_status = IntegrityStatus::Unavailable;
+            run.ending = Some(ParseStatus::Quarantined);
+            run.file_error(
+                "artifact_quarantined",
+                "the artifact is quarantined and was not read",
+                None,
+            );
+        }
+        Source::Altered => run.integrity_failure("stored content no longer matches its hash"),
+    }
+    run.finish()
+}
 
-    let decoded =
-        decode_event(chunk, record_at + 24, record_at + record_size - 4, true).map_err(|err| {
-            RecordFail {
-                record_id: Some(number_in_file),
-                code: "binxml_decode",
-                message: format!("record {number_in_file}: {err}"),
-                recoverable: true,
+struct Run<'a> {
+    request: &'a ParseRequest,
+    config: &'a ParseConfig,
+    fingerprint: String,
+    started: Instant,
+    memory: u64,
+    sequence: u64,
+    /// Offset of the next byte to parse.
+    position: usize,
+    /// Status decided by how the parse ended rather than by its counts.
+    ending: Option<ParseStatus>,
+    result: EvtxParseResult,
+}
+
+impl<'a> Run<'a> {
+    fn new(
+        request: &'a ParseRequest,
+        sha256: &str,
+        config: &'a ParseConfig,
+        parse_request_id: &str,
+    ) -> Self {
+        Self {
+            request,
+            config,
+            fingerprint: config_fingerprint(
+                config.include_event_data,
+                config.include_rendered_message,
+                config.limits.max_event_data_size,
+                config.limits.max_rendered_message_size,
+            ),
+            started: Instant::now(),
+            memory: 0,
+            sequence: 0,
+            position: 0,
+            ending: None,
+            result: EvtxParseResult {
+                schema_version: SCHEMA_VERSION.into(),
+                parse_request_id: parse_request_id.into(),
+                case_id: request.case_id.clone(),
+                source_artifact_id: request.artifact_id.clone(),
+                source_sha256: sha256.into(),
+                parser_name: PARSER_NAME.into(),
+                parser_version: PARSER_VERSION.into(),
+                normalization_version: NORMALIZATION_VERSION.into(),
+                parse_status: ParseStatus::Failed,
+                record_count: 0,
+                successfully_parsed_count: 0,
+                failed_record_count: 0,
+                skipped_record_count: 0,
+                warning_count: 0,
+                error_count: 0,
+                records: Vec::new(),
+                errors: Vec::new(),
+                warnings: Vec::new(),
+                resource_limit_status: ResourceLimitStatus::WithinLimits,
+                integrity_status: IntegrityStatus::Unverified,
+                active_limits: config.limits.clone(),
+                last_successful_sequence: None,
+                first_failed_sequence: None,
+                audit_events: Vec::new(),
+                completed_at: Utc::now(),
+            },
+        }
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) {
+        if let Some(declared) = &self.request.declared_sha256 {
+            if !declared.eq_ignore_ascii_case(&self.result.source_sha256) {
+                self.integrity_failure("declared SHA-256 does not match the EVTX bytes");
+                return;
             }
-        })?;
+            self.result.integrity_status = IntegrityStatus::Verified;
+        }
+        if bytes.len() as u64 > self.config.limits.max_evtx_file_size_bytes {
+            self.stop(
+                &Stop::Resource("max_evtx_file_size_bytes"),
+                Some(bytes.len()),
+            );
+            return;
+        }
+        self.contain(bytes.len(), |run| run.file(bytes));
+    }
 
-    let system = &decoded.system;
-    let record_id_value = system
-        .record_id
-        .clone()
-        .unwrap_or_else(|| number_in_file.to_string());
-    let record_id_json = parse_number_or_string(&record_id_value);
-    let event_id_json = system.event_id.as_ref().map(|v| parse_number_or_string(v));
+    /// Run a parsing step so that a defect in it cannot lose the records already parsed.
+    fn contain(&mut self, size: usize, step: impl FnOnce(&mut Self) -> Flow) {
+        match catch_unwind(AssertUnwindSafe(|| step(self))) {
+            Ok(Ok(())) => {}
+            Ok(Err(stop)) => self.stop(&stop, Some(size)),
+            Err(_) => {
+                let rest = self.rest(size);
+                self.first_failure();
+                self.file_error("parser_defect", "the parser stopped unexpectedly", rest);
+            }
+        }
+    }
 
-    let hash = raw_record_hash(raw);
-    if memory.charge(raw.len() as u64).is_err() {
-        return Err(RecordFail {
-            record_id: Some(number_in_file),
-            code: "max_parser_memory_bytes",
-            message: "raw record hash exceeded memory budget".into(),
-            recoverable: false,
+    /// Range from the first unparsed byte to the end of the file.
+    fn rest(&self, size: usize) -> Option<(usize, usize)> {
+        Some((self.position, size.checked_sub(self.position)?))
+    }
+
+    fn first_failure(&mut self) {
+        self.result
+            .first_failed_sequence
+            .get_or_insert(self.sequence);
+    }
+
+    fn stop(&mut self, stop: &Stop, size: Option<usize>) {
+        let rest = size.and_then(|size| self.rest(size));
+        if size.is_some() {
+            self.first_failure();
+        }
+        match stop {
+            Stop::Resource(limit) => {
+                self.ending = Some(ParseStatus::ResourceLimited);
+                self.limit_reached(limit, rest);
+            }
+            Stop::Cancelled => {
+                self.ending = Some(ParseStatus::Cancelled);
+                self.file_error(
+                    "cancelled",
+                    "the parse was cancelled before the end of the file",
+                    rest,
+                );
+            }
+            Stop::RecordFailure => self.file_error(
+                "stopped_on_record_failure",
+                "the parse was configured to stop at the first failed record",
+                rest,
+            ),
+        }
+    }
+
+    fn limit_reached(&mut self, limit: &'static str, range: Option<(usize, usize)>) {
+        self.result.resource_limit_status = ResourceLimitStatus::Exceeded;
+        let message = format!("{limit} reached");
+        self.error(
+            limit,
+            &message,
+            None,
+            range,
+            ParserErrorState::ResourceFailure,
+            ParserRecoverability::NonRecoverable,
+        );
+        self.audit(
+            ParserAuditKind::ResourceLimited,
+            message,
+            [
+                ("limit", json!(limit)),
+                (
+                    "last_successful_sequence",
+                    json!(self.result.last_successful_sequence),
+                ),
+                (
+                    "first_unprocessed_sequence",
+                    json!(self.result.first_failed_sequence),
+                ),
+            ],
+        );
+    }
+
+    fn integrity_failure(&mut self, message: &str) {
+        self.result.integrity_status = IntegrityStatus::Mismatch;
+        self.error(
+            "integrity_mismatch",
+            message,
+            None,
+            None,
+            ParserErrorState::IntegrityFailure,
+            ParserRecoverability::NonRecoverable,
+        );
+        self.audit(ParserAuditKind::IntegrityMismatch, message.into(), []);
+    }
+
+    /// Report source bytes that were not parsed. Any error keeps the parse from being complete.
+    fn file_error(&mut self, code: &str, message: &str, range: Option<(usize, usize)>) {
+        self.error(
+            code,
+            message,
+            None,
+            range,
+            ParserErrorState::FileFailure,
+            ParserRecoverability::NonRecoverable,
+        );
+    }
+
+    fn error(
+        &mut self,
+        code: &str,
+        message: &str,
+        record_id: Option<u64>,
+        range: Option<(usize, usize)>,
+        parser_state: ParserErrorState,
+        recoverability: ParserRecoverability,
+    ) {
+        self.result.errors.push(ParserError {
+            schema_version: SCHEMA_VERSION.into(),
+            error_id: uuid::Uuid::now_v7().to_string(),
+            parse_request_id: self.result.parse_request_id.clone(),
+            source_artifact_id: self.request.artifact_id.clone(),
+            error_code: code.into(),
+            error_message: clip(message),
+            record_id: record_id.map(Value::from),
+            source_offset: range.map(|(offset, _)| offset as u64),
+            source_length: range.map(|(_, length)| length as u64),
+            parser_state,
+            severity: if parser_state == ParserErrorState::IntegrityFailure {
+                ParserSeverity::Critical
+            } else {
+                ParserSeverity::Error
+            },
+            recoverability,
+            created_at: Utc::now(),
         });
     }
 
-    let mut warnings: Vec<String> = decoded.warnings.iter().map(|w| (*w).to_string()).collect();
-    if timestamp_quality == TimestampQuality::Invalid {
-        warnings.push(format!("record {number_in_file} has an invalid timestamp"));
-    }
-    if system
-        .record_id
-        .as_ref()
-        .is_some_and(|id| *id != number_in_file.to_string())
-    {
-        warnings.push(format!(
-            "EventRecordID {record_id_value} differs from number-in-file {number_in_file}"
+    fn audit<const N: usize>(
+        &mut self,
+        kind: ParserAuditKind,
+        reason: String,
+        metadata: [(&str, Value); N],
+    ) {
+        self.result.audit_events.push(ParserAuditEvent::new(
+            &self.result.parse_request_id,
+            &self.request.artifact_id,
+            kind,
+            &self.request.actor_id,
+            reason,
+            metadata,
         ));
     }
 
-    let mut number = |name: &str, text: Option<&String>| -> Option<u32> {
-        let text = text?;
-        let parsed = text.parse().ok();
-        if parsed.is_none() {
-            warnings.push(format!("{name} is not a 32-bit number: {}", clip(text)));
+    /// Count a record that could not be normalized, and say where it is and why.
+    fn fail_record(
+        &mut self,
+        failure: RecordFailure,
+        record_id: Option<u64>,
+        range: (usize, usize),
+    ) -> Flow {
+        self.result.failed_record_count += 1;
+        self.result.record_count += 1;
+        self.first_failure();
+        let limited = !matches!(
+            failure.code,
+            "binxml_decode"
+                | "corrupted_record"
+                | "invalid_record_length"
+                | "invalid_source_reference"
+        );
+        if limited {
+            self.result.resource_limit_status = ResourceLimitStatus::Exceeded;
         }
-        parsed
-    };
-    let event_version = number("event_version", system.event_version.as_ref());
-    let level = number("level", system.level.as_ref());
-    let task = number("task", system.task.as_ref());
-    let opcode = number("opcode", system.opcode.as_ref());
-    let process_id = number("process_id", system.process_id.as_ref());
-    let thread_id = number("thread_id", system.thread_id.as_ref());
+        self.error(
+            failure.code,
+            &failure.message,
+            record_id,
+            Some(range),
+            if limited {
+                ParserErrorState::ResourceFailure
+            } else {
+                ParserErrorState::RecordFailure
+            },
+            ParserRecoverability::Recoverable,
+        );
+        self.audit(
+            ParserAuditKind::RecordFailed,
+            clip(&failure.message),
+            [
+                ("error_code", json!(failure.code)),
+                ("parser_sequence", json!(self.sequence)),
+                ("source_offset", json!(range.0)),
+                ("source_length", json!(range.1)),
+            ],
+        );
+        self.sequence += 1;
+        self.position = range.0 + range.1;
+        self.charge(ERROR_COST)?;
+        if self.config.stop_on_record_failure {
+            return Err(Stop::RecordFailure);
+        }
+        Ok(())
+    }
 
-    let mut event_data = Vec::new();
-    if config.include_event_data {
-        let mut chars = 0_u64;
-        for field in &decoded.event_data {
-            let value_len = field.value.as_ref().map_or(0, String::len) as u64;
-            chars = chars.saturating_add(value_len);
-            if chars > config.limits.max_event_data_size {
-                return Err(RecordFail {
-                    record_id: Some(number_in_file),
-                    code: "max_event_data_size",
-                    message: format!(
-                        "record {number_in_file}: event data exceeds max_event_data_size"
-                    ),
-                    recoverable: true,
-                });
+    fn charge(&mut self, bytes: usize) -> Flow {
+        let total = self.memory.saturating_add(bytes as u64);
+        if total > self.config.limits.max_parser_memory_bytes {
+            return Err(Stop::Resource("max_parser_memory_bytes"));
+        }
+        self.memory = total;
+        Ok(())
+    }
+
+    fn check(&self) -> Flow {
+        let limit = Duration::from_secs(self.config.limits.max_processing_time_seconds);
+        if self.started.elapsed() > limit {
+            return Err(Stop::Resource("max_processing_time_seconds"));
+        }
+        let cancelled = self.config.cancelled.as_ref();
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Err(Stop::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> EvtxParseResult {
+        let result = &mut self.result;
+        let accounted = result.errors.is_empty()
+            && result.failed_record_count == 0
+            && result.skipped_record_count == 0
+            && result.successfully_parsed_count == result.record_count;
+        result.parse_status = match self.ending {
+            Some(status) => status,
+            None if accounted => ParseStatus::Complete,
+            None if result.successfully_parsed_count > 0 => ParseStatus::Partial,
+            None => ParseStatus::Failed,
+        };
+        if self.config.deterministic_order {
+            result.records.sort_by(compare_normalized_events);
+        }
+        let of_records: usize = result
+            .records
+            .iter()
+            .map(|record| record.normalization_warnings.len())
+            .sum();
+        result.warning_count = (result.warnings.len() + of_records) as u64;
+        result.error_count = result.errors.len() as u64;
+        let (status, summary) = (
+            result.parse_status.as_str(),
+            [
+                ("parse_status", json!(result.parse_status)),
+                ("record_count", json!(result.record_count)),
+                (
+                    "successfully_parsed_count",
+                    json!(result.successfully_parsed_count),
+                ),
+                ("failed_record_count", json!(result.failed_record_count)),
+                ("skipped_record_count", json!(result.skipped_record_count)),
+                ("warning_count", json!(result.warning_count)),
+                ("error_count", json!(result.error_count)),
+            ],
+        );
+        self.audit(
+            ParserAuditKind::ParseCompleted,
+            format!("parse finished as {status}"),
+            summary,
+        );
+        self.result.completed_at = Utc::now();
+        self.result
+    }
+
+    fn file(&mut self, bytes: &[u8]) -> Flow {
+        self.charge(bytes.len())?;
+        self.check()?;
+        let Some(dirty) = self.header(bytes) else {
+            return Ok(());
+        };
+        let declared = usize::from(u16_at(bytes, 42));
+        let body = &bytes[HEADER_BLOCK_LEN..];
+        let present = body.len() / CHUNK_LEN;
+        if present < declared {
+            self.file_error(
+                "missing_chunks",
+                &format!("the EVTX file declares {declared} chunks but holds {present}"),
+                None,
+            );
+        }
+        for (index, chunk) in body.chunks_exact(CHUNK_LEN).enumerate() {
+            self.position = HEADER_BLOCK_LEN + index * CHUNK_LEN;
+            self.check()?;
+            if chunk.starts_with(CHUNK_MAGIC) {
+                self.chunk(chunk, self.position, dirty, bytes.len())?;
+            } else if index < declared || chunk.iter().any(|byte| *byte != 0) {
+                self.file_error(
+                    "unrecognized_chunk",
+                    &format!("chunk slot {index} is not an EVTX chunk and was not parsed"),
+                    Some((self.position, CHUNK_LEN)),
+                );
             }
-            event_data.push(EventDataEntry {
-                name: field.name.clone(),
-                value: field.value.clone(),
-                encoding: map_encoding(field.encoding),
-                unavailable: field.value.is_none()
-                    || field.encoding == EventDataEncoding::NullValue,
-            });
         }
-    } else if !decoded.event_data.is_empty() {
-        warnings.push("event_data present but omitted by configuration".into());
+        let trailing = body.len() % CHUNK_LEN;
+        self.position = bytes.len() - trailing;
+        if trailing != 0 {
+            self.file_error(
+                "trailing_bytes",
+                "bytes after the last whole EVTX chunk were not parsed",
+                Some((self.position, trailing)),
+            );
+        }
+        self.position = bytes.len();
+        Ok(())
     }
 
-    let rendered_message = if config.include_rendered_message {
-        if let Some(message) = &decoded.rendered_message {
-            if message.len() as u64 > config.limits.max_rendered_message_size {
-                return Err(RecordFail {
-                    record_id: Some(number_in_file),
-                    code: "max_rendered_message_size",
-                    message: format!(
-                        "record {number_in_file}: rendered message exceeds max_rendered_message_size"
-                    ),
-                    recoverable: true,
-                });
-            }
-        }
-        decoded.rendered_message.clone()
-    } else {
-        if decoded.rendered_message.is_some() {
-            warnings.push("rendered_message present but omitted by configuration".into());
-        }
-        None
-    };
-
-    // Offsets from EVTX framing are exact when the record size validated.
-    let mut source_reference = SourceReference::exact_offset(
-        request.artifact_id.clone(),
-        measured,
-        system.channel.clone(),
-        Some(record_id_value.clone()),
-        offset,
-        size,
-        Some(hash.clone()),
-        PARSER_VERSION,
-        NORMALIZATION_VERSION,
-        sequence,
-    );
-    if offset.saturating_add(size) > artifact_size {
-        source_reference.offset_status = OffsetStatus::Invalid;
-        source_reference.reference_status = ReferenceStatus::Invalid;
-        source_reference.offset_unavailable_reason =
-            Some("source offset range exceeds artifact size".into());
-        warnings.push("source offset failed artifact bounds validation".into());
-    }
-    validate_source_reference(&source_reference, Some(artifact_size)).map_err(|err| {
-        RecordFail {
-            record_id: Some(number_in_file),
-            code: "invalid_source_reference",
-            message: err.to_string(),
-            recoverable: true,
-        }
-    })?;
-
-    let nid = normalized_event_id(
-        &request.artifact_id,
-        PARSER_VERSION,
-        NORMALIZATION_VERSION,
-        fingerprint,
-        system.channel.as_deref(),
-        Some(&record_id_value),
-        Some(offset),
-        sequence,
-        Some(&hash),
-    );
-
-    Ok(NormalizedEvent {
-        normalized_event_id: nid,
-        source_artifact_id: request.artifact_id.clone(),
-        schema_version: SCHEMA_VERSION.into(),
-        channel: system.channel.clone(),
-        provider_name: system.provider.clone(),
-        provider_guid: system.provider_guid.clone(),
-        event_id: event_id_json,
-        event_version,
-        level,
-        task,
-        opcode,
-        keywords: system.keywords.clone(),
-        record_id: Some(record_id_json),
-        source_offset: Some(offset),
-        source_length: Some(size),
-        offset_status: source_reference.offset_status,
-        offset_unavailable_reason: source_reference.offset_unavailable_reason.clone(),
-        time_created,
-        time_created_filetime: Some(filetime),
-        timestamp_quality,
-        computer: system.computer.clone(),
-        user_identifier: system.user_identifier.clone(),
-        process_id,
-        thread_id,
-        activity_id: system.activity_id.clone(),
-        related_activity_id: system.related_activity_id.clone(),
-        event_data,
-        rendered_message,
-        raw_record_reference: source_reference.raw_record_reference_string(),
-        raw_record_hash: Some(hash),
-        parser_name: PARSER_NAME.into(),
-        parser_version: PARSER_VERSION.into(),
-        normalization_version: NORMALIZATION_VERSION.into(),
-        source_order: sequence,
-        parser_sequence: sequence,
-        source_reference,
-        normalization_warnings: warnings,
-        created_at: Utc::now(),
-    })
-}
-
-fn fail_record(
-    result: &mut EvtxParseResult,
-    audit: &mut Vec<ParserAuditEvent>,
-    request: &ParseRequest,
-    parse_request_id: &str,
-    sequence: u64,
-    record_id: Option<u64>,
-    offset: Option<u64>,
-    length: Option<u64>,
-    code: &'static str,
-    message: impl Into<String>,
-    recoverable: bool,
-) -> Result<(), RunStop> {
-    let message = message.into();
-    result.failed_record_count += 1;
-    result.record_count += 1;
-    if result.first_failed_sequence.is_none() {
-        result.first_failed_sequence = Some(sequence);
-    }
-    result.errors.push(make_error(
-        parse_request_id,
-        request,
-        code,
-        &message,
-        record_id.map(Into::into),
-        offset,
-        length,
-        ParserErrorState::RecordFailure,
-        ParserSeverity::Error,
-        if recoverable {
-            ParserRecoverability::Recoverable
+    /// Check the file header. Returns whether the file is flagged dirty, or nothing when the
+    /// header is unusable and the failure has been reported.
+    fn header(&mut self, bytes: &[u8]) -> Option<bool> {
+        let problem = if bytes.len() < HEADER_BLOCK_LEN {
+            Some(("truncated_header", "truncated EVTX header".into()))
+        } else if !bytes.starts_with(EVTX_MAGIC) {
+            Some(("missing_magic", "missing ElfFile magic".into()))
+        } else if u16_at(bytes, 38) != 3 || u16_at(bytes, 36) > 2 {
+            let (major, minor) = (u16_at(bytes, 38), u16_at(bytes, 36));
+            let message = format!("unsupported EVTX version {major}.{minor}");
+            Some(("unsupported_version", message))
+        } else if u32_at(bytes, 32) as usize != FILE_HEADER_LEN
+            || usize::from(u16_at(bytes, 40)) != HEADER_BLOCK_LEN
+        {
+            Some(("invalid_header_size", "invalid EVTX header size".into()))
         } else {
-            ParserRecoverability::NonRecoverable
-        },
-    ));
-    audit.push(ParserAuditEvent::new(
-        parse_request_id,
-        &request.artifact_id,
-        ParserAuditKind::RecordFailed,
-        &request.actor_id,
-        clip(&message),
-        Map::from_iter([
-            ("error_code".into(), json!(code)),
-            ("parser_sequence".into(), json!(sequence)),
-            ("source_offset".into(), json!(offset)),
-        ]),
-    ));
-    let _ = ReferenceKind::ByteOffset;
-    Ok(())
-}
-
-fn make_error(
-    parse_request_id: &str,
-    request: &ParseRequest,
-    code: &str,
-    message: &str,
-    record_id: Option<Value>,
-    source_offset: Option<u64>,
-    source_length: Option<u64>,
-    parser_state: ParserErrorState,
-    severity: ParserSeverity,
-    recoverability: ParserRecoverability,
-) -> ParserError {
-    ParserError {
-        schema_version: SCHEMA_VERSION.into(),
-        error_id: uuid::Uuid::now_v7().to_string(),
-        parse_request_id: parse_request_id.into(),
-        source_artifact_id: request.artifact_id.clone(),
-        error_code: code.into(),
-        error_message: clip(message),
-        record_id,
-        source_offset,
-        source_length,
-        parser_state,
-        severity,
-        recoverability,
-        created_at: Utc::now(),
+            None
+        };
+        if let Some((code, message)) = problem {
+            self.file_error(code, &message, Some((0, bytes.len())));
+            return None;
+        }
+        let dirty = u32_at(bytes, 120) & FILE_DIRTY != 0;
+        if dirty {
+            self.warn("the EVTX file is flagged dirty; its header counts may be stale".into());
+        }
+        if crc32fast::hash(&bytes[..120]) != u32_at(bytes, 124) {
+            if !dirty {
+                self.file_error(
+                    "header_checksum",
+                    "EVTX file header checksum mismatch",
+                    Some((0, bytes.len())),
+                );
+                return None;
+            }
+            self.warn("EVTX file header checksum mismatch in a dirty file".into());
+        }
+        Some(dirty)
     }
-}
 
-fn map_encoding(encoding: EventDataEncoding) -> EventDataEncodingLabel {
-    match encoding {
-        EventDataEncoding::Utf16 => EventDataEncodingLabel::Utf16,
-        EventDataEncoding::TypedString => EventDataEncodingLabel::TypedString,
-        EventDataEncoding::Hex => EventDataEncodingLabel::Hex,
-        EventDataEncoding::NullValue => EventDataEncodingLabel::NullValue,
-        EventDataEncoding::Unsupported => EventDataEncodingLabel::Unsupported,
+    fn warn(&mut self, warning: String) {
+        self.result.warnings.push(warning);
     }
-}
 
-fn parse_number_or_string(text: &str) -> Value {
-    text.parse::<u64>()
-        .map_or_else(|_| Value::String(text.to_string()), Value::from)
-}
+    fn chunk(&mut self, chunk: &[u8], offset: usize, dirty: bool, size: usize) -> Flow {
+        let free = u32_at(chunk, 48) as usize;
+        if !(CHUNK_HEADER_LEN..=CHUNK_LEN).contains(&free) {
+            self.file_error(
+                "invalid_free_space",
+                "a chunk has an invalid free-space offset and was not parsed",
+                Some((offset, CHUNK_LEN)),
+            );
+            return Ok(());
+        }
+        if !checksums_match(chunk, free) {
+            if !dirty {
+                self.file_error(
+                    "chunk_checksum",
+                    "a chunk does not match its checksum and was not parsed",
+                    Some((offset, CHUNK_LEN)),
+                );
+                return Ok(());
+            }
+            self.warn(format!("checksum mismatch in chunk at offset {offset}"));
+        }
+        let slack = chunk[free..].iter().filter(|byte| **byte != 0).count();
+        if slack != 0 {
+            self.warn(format!(
+                "unused space in the chunk at offset {offset} holds {slack} non-zero bytes that were not parsed"
+            ));
+        }
 
-fn estimate_event_cost(event: &NormalizedEvent) -> u64 {
-    512 + event
-        .event_data
-        .iter()
-        .map(|f| f.value.as_ref().map_or(0, String::len) as u64)
-        .sum::<u64>()
-        + event.rendered_message.as_ref().map_or(0, String::len) as u64
-}
+        let mut at = CHUNK_HEADER_LEN;
+        while at < free {
+            self.position = offset + at;
+            self.check()?;
+            if self.result.record_count >= self.config.limits.max_record_count {
+                return Err(Stop::Resource("max_record_count"));
+            }
+            let record = &chunk[at..free];
+            let framed = record.len() >= RECORD_MIN_LEN && record.starts_with(RECORD_MAGIC);
+            let length = if framed {
+                u32_at(record, 4) as usize
+            } else {
+                0
+            };
+            if !(RECORD_MIN_LEN..=record.len()).contains(&length)
+                || u32_at(record, length - 4) as usize != length
+            {
+                // Without a length the next record cannot be found, so this failure covers the
+                // rest of the chunk.
+                let (code, message) = if framed {
+                    ("invalid_record_length", "a record has an invalid length")
+                } else {
+                    ("corrupted_record", "a record header is corrupted")
+                };
+                let failure = RecordFailure {
+                    code,
+                    message: format!("{message}; the rest of its chunk was not parsed"),
+                };
+                let id = framed.then(|| u64_at(record, 8));
+                return self.fail_record(failure, id, (offset + at, record.len()));
+            }
+            self.record(chunk, at, length, offset + at, size)?;
+            at += length;
+        }
+        Ok(())
+    }
 
-fn check_time(started: Instant, config: &ParseConfig) -> Result<(), RunStop> {
-    if started.elapsed() > Duration::from_secs(config.limits.max_processing_time_seconds) {
-        return Err(RunStop::Resource {
-            code: "max_processing_time_seconds",
-            message: "processing time exceeded max_processing_time_seconds".into(),
+    fn record(
+        &mut self,
+        chunk: &[u8],
+        at: usize,
+        length: usize,
+        offset: usize,
+        size: usize,
+    ) -> Flow {
+        let event = match self.normalize(chunk, at, length, offset, size) {
+            Ok(event) => event,
+            Err(failure) => {
+                let id = u64_at(chunk, at + 8);
+                return self.fail_record(failure, Some(id), (offset, length));
+            }
+        };
+        if self.result.successfully_parsed_count >= self.config.limits.max_output_record_count {
+            if self.result.skipped_record_count == 0 {
+                self.first_failure();
+                self.ending = Some(ParseStatus::ResourceLimited);
+                self.limit_reached("max_output_record_count", self.rest(size));
+            }
+            self.result.skipped_record_count += 1;
+        } else {
+            self.charge(cost(&event))?;
+            self.result.last_successful_sequence = Some(self.sequence);
+            self.result.successfully_parsed_count += 1;
+            self.result.records.push(event);
+        }
+        self.result.record_count += 1;
+        self.sequence += 1;
+        self.position = offset + length;
+        Ok(())
+    }
+
+    fn normalize(
+        &self,
+        chunk: &[u8],
+        at: usize,
+        length: usize,
+        offset: usize,
+        size: usize,
+    ) -> Result<NormalizedEvent, RecordFailure> {
+        let raw = &chunk[at..at + length];
+        let header_id = u64_at(raw, 8);
+        let written = u64_at(raw, 16);
+        let limits = ValueLimits {
+            event_data: to_usize(self.config.limits.max_event_data_size),
+            message: to_usize(self.config.limits.max_rendered_message_size),
+        };
+        // Name and template offsets are relative to the chunk, so the decoder needs all of it.
+        let decoded = decode_event(chunk, at + RECORD_HEADER_LEN, at + length - 4, limits)
+            .map_err(|err| RecordFailure {
+                code: match err {
+                    EVENT_DATA_LIMIT => "max_event_data_size",
+                    MESSAGE_LIMIT => "max_rendered_message_size",
+                    FIELD_COUNT_LIMIT => "event_data_field_count",
+                    _ => "binxml_decode",
+                },
+                message: format!("record {header_id}: {err}"),
+            })?;
+        let system = decoded.system;
+        let mut warnings: Vec<String> = decoded.warnings.iter().map(|w| (*w).into()).collect();
+
+        let (filetime, source_quality) = match decoded.system_time {
+            Some(ticks) => (ticks, TimestampQuality::Exact),
+            None => (written, TimestampQuality::Inferred),
+        };
+        let time_created = filetime_to_rfc3339(filetime);
+        let timestamp_quality = if time_created.is_some() {
+            source_quality
+        } else if filetime == 0 {
+            TimestampQuality::Unknown
+        } else {
+            TimestampQuality::Invalid
+        };
+        match timestamp_quality {
+            TimestampQuality::Inferred => warnings.push(
+                "the event has no SystemTime; time_created is when the record was written".into(),
+            ),
+            TimestampQuality::Invalid => warnings.push("the event timestamp is invalid".into()),
+            _ => {}
+        }
+        let record_id = system.record_id.unwrap_or_else(|| {
+            warnings
+                .push("the event has no EventRecordID; record_id is from the record header".into());
+            header_id.to_string()
         });
+        if record_id != header_id.to_string() {
+            warnings.push(format!(
+                "EventRecordID differs from the record header, which has {header_id}"
+            ));
+        }
+        for (name, value) in [("channel", &system.channel), ("event_id", &system.event_id)] {
+            if value.is_none() {
+                warnings.push(format!("the event has no {name}"));
+            }
+        }
+
+        let mut number = |name: &str, text: Option<&String>| -> Option<u32> {
+            let text = text?;
+            let parsed = text.parse().ok();
+            if parsed.is_none() {
+                warnings.push(format!("{name} is not a 32-bit number: {}", clip(text)));
+            }
+            parsed
+        };
+        let event_version = number("event_version", system.event_version.as_ref());
+        let level = number("level", system.level.as_ref());
+        let task = number("task", system.task.as_ref());
+        let opcode = number("opcode", system.opcode.as_ref());
+        let process_id = number("process_id", system.process_id.as_ref());
+        let thread_id = number("thread_id", system.thread_id.as_ref());
+
+        let mut event_data = entries(decoded.event_data);
+        if !self.config.include_event_data && !event_data.is_empty() {
+            warnings.push("event_data present but omitted by configuration".into());
+            event_data.clear();
+        }
+        let mut rendered_message = decoded.rendered_message;
+        if !self.config.include_rendered_message && rendered_message.is_some() {
+            warnings.push("rendered_message present but omitted by configuration".into());
+            rendered_message = None;
+        }
+
+        let hash = raw_record_hash(raw);
+        let artifact_id = &self.request.artifact_id;
+        let source_reference = SourceReference::exact_offset(
+            artifact_id,
+            &self.result.source_sha256,
+            system.channel.clone(),
+            Some(record_id.clone()),
+            offset as u64,
+            length as u64,
+            Some(hash.clone()),
+            PARSER_VERSION,
+            NORMALIZATION_VERSION,
+            self.sequence,
+        );
+        let event = NormalizedEvent {
+            normalized_event_id: normalized_event_id(
+                artifact_id,
+                PARSER_VERSION,
+                NORMALIZATION_VERSION,
+                &self.fingerprint,
+                system.channel.as_deref(),
+                Some(&record_id),
+                Some(offset as u64),
+                self.sequence,
+                Some(&hash),
+            ),
+            source_artifact_id: artifact_id.clone(),
+            source_sha256: self.result.source_sha256.clone(),
+            schema_version: SCHEMA_VERSION.into(),
+            channel: system.channel,
+            provider_name: system.provider,
+            provider_guid: system.provider_guid,
+            event_id: system.event_id.as_deref().map(number_or_text),
+            event_version,
+            level,
+            task,
+            opcode,
+            keywords: system.keywords,
+            record_id: Some(number_or_text(&record_id)),
+            source_offset: source_reference.source_offset,
+            source_length: source_reference.source_length,
+            offset_status: source_reference.offset_status,
+            offset_unavailable_reason: None,
+            time_created,
+            time_created_filetime: Some(filetime),
+            record_written_filetime: Some(written),
+            timestamp_quality,
+            computer: system.computer,
+            user_identifier: system.user_identifier,
+            process_id,
+            thread_id,
+            activity_id: system.activity_id,
+            related_activity_id: system.related_activity_id,
+            event_data,
+            other_fields: entries(decoded.other_fields),
+            rendered_message,
+            raw_record_reference: source_reference.raw_record_reference_string(),
+            raw_record_hash: Some(hash),
+            parser_name: PARSER_NAME.into(),
+            parser_version: PARSER_VERSION.into(),
+            normalization_version: NORMALIZATION_VERSION.into(),
+            source_order: self.sequence,
+            parser_sequence: self.sequence,
+            source_reference,
+            normalization_warnings: warnings,
+            created_at: Utc::now(),
+        };
+        validate_normalized_event(&event, system.event_id.as_deref(), Some(size as u64)).map_err(
+            |err| RecordFailure {
+                code: "invalid_source_reference",
+                message: format!("record {header_id}: {err}"),
+            },
+        )?;
+        Ok(event)
     }
-    Ok(())
 }
 
-fn check_cancelled(config: &ParseConfig) -> Result<(), RunStop> {
-    if config
-        .cancelled
-        .as_ref()
-        .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed))
-    {
-        return Err(RunStop::Cancelled);
+fn checksums_match(chunk: &[u8], free: usize) -> bool {
+    if u32_at(chunk, 120) & CHUNK_NO_CRC != 0 {
+        return true;
     }
-    Ok(())
+    let mut header = crc32fast::Hasher::new();
+    header.update(&chunk[..120]);
+    header.update(&chunk[128..CHUNK_HEADER_LEN]);
+    header.finalize() == u32_at(chunk, 124)
+        && crc32fast::hash(&chunk[CHUNK_HEADER_LEN..free]) == u32_at(chunk, 52)
+}
+
+fn entries(fields: Vec<EventDataField>) -> Vec<EventDataEntry> {
+    fields
+        .into_iter()
+        .map(|field| EventDataEntry {
+            unavailable: field.value.is_none(),
+            name: field.name,
+            value: field.value,
+            encoding: match field.encoding {
+                EventDataEncoding::Utf16 => EventDataEncodingLabel::Utf16,
+                EventDataEncoding::TypedString => EventDataEncodingLabel::TypedString,
+                EventDataEncoding::Hex => EventDataEncodingLabel::Hex,
+                EventDataEncoding::NullValue => EventDataEncodingLabel::NullValue,
+                EventDataEncoding::Unsupported => EventDataEncodingLabel::Unsupported,
+            },
+        })
+        .collect()
+}
+
+fn number_or_text(text: &str) -> Value {
+    // "007" is not the number 7, so only a number's own spelling becomes one.
+    match text.parse::<u64>() {
+        Ok(number) if number.to_string() == text => number.into(),
+        _ => text.into(),
+    }
+}
+
+/// Approximate memory held by one normalized event.
+fn cost(event: &NormalizedEvent) -> usize {
+    let entry = |field: &EventDataEntry| {
+        size_of::<EventDataEntry>()
+            + field.name.as_ref().map_or(0, String::len)
+            + field.value.as_ref().map_or(0, String::len)
+    };
+    size_of::<NormalizedEvent>()
+        // Identifiers, hashes, versions and the reference string.
+        + 1_024
+        + event.event_data.iter().map(entry).sum::<usize>()
+        + event.other_fields.iter().map(entry).sum::<usize>()
+        + event.rendered_message.as_ref().map_or(0, String::len)
+}
+
+fn to_usize(limit: u64) -> usize {
+    usize::try_from(limit).unwrap_or(usize::MAX)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> u16 {
@@ -1158,4 +923,41 @@ fn filetime_to_rfc3339(filetime: u64) -> Option<String> {
     let nanos = u32::try_from(filetime % 10_000_000).ok()? * 100;
     chrono::DateTime::from_timestamp(seconds, nanos)
         .map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_parser_defect_is_reported_and_keeps_earlier_records() {
+        let request = ParseRequest {
+            artifact_id: "art".into(),
+            source_artifact_reference: "synthetic".into(),
+            declared_sha256: None,
+            case_id: "CASE".into(),
+            actor_id: "actor".into(),
+            approval_id: None,
+        };
+        let config = ParseConfig::default();
+        let mut run = Run::new(&request, &"a".repeat(64), &config, "id");
+        run.contain(100, |run| {
+            run.result.record_count = 1;
+            run.result.successfully_parsed_count = 1;
+            run.sequence = 1;
+            run.position = 40;
+            panic!("synthetic parser defect");
+        });
+        let result = run.finish();
+        assert_eq!(result.parse_status, ParseStatus::Partial);
+        assert_eq!(result.successfully_parsed_count, 1);
+        assert_eq!(result.first_failed_sequence, Some(1));
+        let error = &result.errors[0];
+        assert_eq!(error.error_code, "parser_defect");
+        assert_eq!(
+            (error.source_offset, error.source_length),
+            (Some(40), Some(60))
+        );
+        assert!(!error.error_message.contains("synthetic"));
+    }
 }

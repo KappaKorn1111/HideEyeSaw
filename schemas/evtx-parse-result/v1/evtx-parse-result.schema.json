@@ -175,6 +175,34 @@
     },
     "completed_at": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "case_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Case the parse was authorized in."
+    },
+    "last_successful_sequence": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Parser sequence of the last normalized record."
+    },
+    "first_failed_sequence": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Parser sequence of the first record that was not normalized."
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Warnings about the file as a whole."
     }
   }
 }
