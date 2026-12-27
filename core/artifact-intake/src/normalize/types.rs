@@ -190,6 +190,8 @@ pub enum ParserErrorState {
 /// Structured parser error. Never replaced with an empty successful record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParserError {
+    /// Schema contract version.
+    pub schema_version: String,
     /// Error identifier (UUIDv7).
     pub error_id: String,
     /// Parse request identifier.

@@ -1016,6 +1016,7 @@ fn make_error(
     recoverability: ParserRecoverability,
 ) -> ParserError {
     ParserError {
+        schema_version: SCHEMA_VERSION.into(),
         error_id: uuid::Uuid::now_v7().to_string(),
         parse_request_id: parse_request_id.into(),
         source_artifact_id: request.artifact_id.clone(),

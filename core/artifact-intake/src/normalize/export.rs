@@ -368,6 +368,7 @@ fn event_export_object(event: &NormalizedEvent) -> Value {
 
 fn error_export_object(error: &ParserError) -> Value {
     json!({
+        "schema_version": error.schema_version,
         "error_id": error.error_id,
         "parse_request_id": error.parse_request_id,
         "source_artifact_id": error.source_artifact_id,
@@ -380,7 +381,6 @@ fn error_export_object(error: &ParserError) -> Value {
         "severity": error.severity,
         "recoverability": error.recoverability,
         "created_at": error.created_at,
-        "schema_version": SCHEMA_VERSION,
     })
 }
 

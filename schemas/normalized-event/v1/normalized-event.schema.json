@@ -142,6 +142,25 @@
         "invalid"
       ]
     },
+    "offset_unavailable_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Why an offset is unavailable or invalid; null when an exact offset is present."
+    },
+    "time_created_filetime": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Original FILETIME ticks when available; retained alongside UTC time_created."
+    },
+    "source_reference": {
+      "$ref": "urn:hideeyesaw:schema:evtx-source-reference:v1",
+      "description": "Embedded source-preservation contract for forensic traceability."
+    },
     "time_created": {
       "anyOf": [
         {

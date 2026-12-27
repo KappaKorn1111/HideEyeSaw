@@ -431,9 +431,9 @@ pub const FIRST_RECORD: usize = CHUNK + 512;
 
 fn binary_xml(out: &mut Vec<u8>, event: &Event) {
     out.extend([0x0f, 1, 1, 0]);
-    open(out, "Event", None);
-    open(out, "System", None);
-    open(out, "Provider", Some(("Name", "HideEyeSaw-Synthetic")));
+    open(out, "Event", &[]);
+    open(out, "System", &[]);
+    open(out, "Provider", &[("Name", "HideEyeSaw-Synthetic")]);
     out.push(0x03);
     for (name, value) in [
         ("EventID", "4624"),
@@ -441,29 +441,38 @@ fn binary_xml(out: &mut Vec<u8>, event: &Event) {
         ("EventRecordID", &event.id.to_string()),
         ("Channel", event.channel),
     ] {
-        open(out, name, None);
+        open(out, name, &[]);
         out.push(0x02);
         text(out, value);
         out.push(0x04);
     }
+    // Attribute values are read while Execution is the leaf path element (length 3).
+    open(
+        out,
+        "Execution",
+        &[("ProcessID", "4242"), ("ThreadID", "7")],
+    );
+    out.push(0x03);
     out.push(0x04);
-    open(out, "EventData", None);
+    open(out, "EventData", &[]);
     out.push(0x02);
     text(out, &format!("{MARKER} cmd.exe /c calc.exe"));
     out.extend([0x04, 0x04, 0x00]);
 }
 
-fn open(out: &mut Vec<u8>, name: &str, attribute: Option<(&str, &str)>) {
-    out.push(if attribute.is_some() { 0x41 } else { 0x01 });
+fn open(out: &mut Vec<u8>, name: &str, attributes: &[(&str, &str)]) {
+    out.push(if attributes.is_empty() { 0x01 } else { 0x41 });
     out.extend([0xff, 0xff]);
     // Element sizes are advisory for a reader that walks tokens.
     out.extend(0_u32.to_le_bytes());
     inline_name(out, name);
-    if let Some((key, value)) = attribute {
+    if !attributes.is_empty() {
         out.extend(0_u32.to_le_bytes());
-        out.push(0x06);
-        inline_name(out, key);
-        text(out, value);
+        for &(key, value) in attributes {
+            out.push(0x06);
+            inline_name(out, key);
+            text(out, value);
+        }
     } else if name == "Event" || name == "System" {
         out.push(0x02);
     }

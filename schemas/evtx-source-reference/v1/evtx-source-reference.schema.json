@@ -19,11 +19,17 @@
     "parser_version",
     "normalization_version",
     "offset_unavailable_reason",
-    "reference_kind"
+    "reference_kind",
+    "parser_sequence"
   ],
   "properties": {
     "schema_version": {
       "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "parser_sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Parser encounter sequence used in non-byte fallbacks and deterministic ids."
     },
     "source_artifact_id": {
       "type": "string",

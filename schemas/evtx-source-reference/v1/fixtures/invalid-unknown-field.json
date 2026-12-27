@@ -13,5 +13,6 @@
   "normalization_version": "1.0.0",
   "offset_unavailable_reason": "Source record offset was not reported",
   "reference_kind": "non_byte_fallback",
-  "unexpected_field": true
+  "unexpected_field": true,
+  "parser_sequence": 0
 }

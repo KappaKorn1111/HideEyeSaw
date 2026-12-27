@@ -616,6 +616,9 @@ impl Decoder<'_> {
     }
 
     fn system_slot(&self, attribute: Option<&str>) -> Option<SystemSlot> {
+        // Attribute values are read while the open element is still the leaf on `path`
+        // (e.g. Event/System/Execution + ProcessID), so these arms must match length 3 —
+        // the same shape as Provider/@Name — not a nested child element.
         let path = self.path.as_slice();
         match path {
             [event, system, name] if event == "Event" && system == "System" => {
@@ -631,11 +634,6 @@ impl Decoder<'_> {
                     ("EventRecordID", None) => Some(SystemSlot::RecordId),
                     ("Channel", None) => Some(SystemSlot::Channel),
                     ("Computer", None) => Some(SystemSlot::Computer),
-                    _ => None,
-                }
-            }
-            [event, system, name, _] if event == "Event" && system == "System" => {
-                match (name.as_str(), attribute) {
                     ("Execution", Some("ProcessID")) => Some(SystemSlot::ProcessId),
                     ("Execution", Some("ThreadID")) => Some(SystemSlot::ThreadId),
                     ("Correlation", Some("ActivityID")) => Some(SystemSlot::ActivityId),

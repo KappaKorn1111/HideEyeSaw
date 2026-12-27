@@ -12,5 +12,6 @@
   "parser_version": "1.0.0",
   "normalization_version": "1.0.0",
   "offset_unavailable_reason": "Source record offset was not reported",
-  "reference_kind": "line_number"
+  "reference_kind": "line_number",
+  "parser_sequence": 0
 }

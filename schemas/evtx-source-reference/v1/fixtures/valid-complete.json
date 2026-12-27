@@ -12,5 +12,6 @@
   "parser_version": "1.0.0",
   "normalization_version": "1.0.0",
   "offset_unavailable_reason": null,
-  "reference_kind": "byte_offset"
+  "reference_kind": "byte_offset",
+  "parser_sequence": 0
 }

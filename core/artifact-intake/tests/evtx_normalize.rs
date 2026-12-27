@@ -117,6 +117,8 @@ fn single_valid_event_parses_complete() {
     assert_eq!(event.offset_status, OffsetStatus::Exact);
     assert!(event.source_offset.is_some());
     assert!(event.raw_record_hash.is_some());
+    assert_eq!(event.process_id, Some(4242));
+    assert_eq!(event.thread_id, Some(7));
     assert!(!event.event_data.is_empty());
     assert!(event
         .event_data

@@ -34,6 +34,8 @@ pub enum ReferenceStatus {
 /// Source-preservation object required on every normalized event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceReference {
+    /// Schema contract version.
+    pub schema_version: String,
     /// Source artifact id.
     pub source_artifact_id: String,
     /// SHA-256 of the source EVTX artifact.
@@ -180,6 +182,7 @@ impl SourceReference {
         parser_sequence: u64,
     ) -> Self {
         Self {
+            schema_version: crate::normalize::identity::SCHEMA_VERSION.into(),
             source_artifact_id: source_artifact_id.into(),
             source_sha256: source_sha256.into(),
             source_channel,
@@ -212,6 +215,7 @@ impl SourceReference {
     ) -> Self {
         let has_hash = raw_record_hash.is_some();
         Self {
+            schema_version: crate::normalize::identity::SCHEMA_VERSION.into(),
             source_artifact_id: source_artifact_id.into(),
             source_sha256: source_sha256.into(),
             source_channel,

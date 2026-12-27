@@ -133,6 +133,7 @@ mod tests {
             source_order: 0,
             parser_sequence: 0,
             source_reference: SourceReference {
+                schema_version: "1.0.0".into(),
                 source_artifact_id: artifact.into(),
                 source_sha256: "a".repeat(64),
                 source_channel: channel.map(str::to_string),
