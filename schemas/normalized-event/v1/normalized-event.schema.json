@@ -221,7 +221,41 @@
       "type": "array",
       "description": "Event data fields in source order.",
       "items": {
-        "$ref": "#/$defs/field"
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value",
+          "encoding",
+          "unavailable"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf16",
+              "typed_string",
+              "hex",
+              "null_value",
+              "unsupported"
+            ]
+          },
+          "unavailable": {
+            "type": "boolean"
+          }
+        }
       }
     },
     "rendered_message": {
@@ -287,45 +321,40 @@
       "type": "array",
       "description": "Source values with no property of their own, named by element path.",
       "items": {
-        "$ref": "#/$defs/field"
-      }
-    }
-  },
-  "$defs": {
-    "field": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "name",
-        "value",
-        "encoding",
-        "unavailable"
-      ],
-      "properties": {
-        "name": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "value": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "encoding": {
-          "type": "string",
-          "enum": [
-            "utf16",
-            "typed_string",
-            "hex",
-            "null_value",
-            "unsupported"
-          ]
-        },
-        "unavailable": {
-          "type": "boolean"
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value",
+          "encoding",
+          "unavailable"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf16",
+              "typed_string",
+              "hex",
+              "null_value",
+              "unsupported"
+            ]
+          },
+          "unavailable": {
+            "type": "boolean"
+          }
         }
       }
     }
