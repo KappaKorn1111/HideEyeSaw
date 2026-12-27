@@ -51,6 +51,33 @@ def find_schema_for_fixture(fixture: Path) -> Path:
     return schemas[0]
 
 
+def check_normalizer_output(registry: Registry) -> int:
+    """Validate what the EVTX normalizer produced for its regression fixtures."""
+    errors = checked = 0
+
+    def check(entity: str, value: object, source: str) -> None:
+        nonlocal errors, checked
+        schema = registry[f"urn:hideeyesaw:schema:{entity}:v1"].contents
+        validator = Draft202012Validator(schema, registry=registry, format_checker=FORMAT_CHECKER)
+        checked += 1
+        for error in validator.iter_errors(value):
+            print(f"ERROR: {source}: {entity} at {list(error.absolute_path)}: {error.message[:300]}", file=sys.stderr)
+            errors += 1
+
+    for path in sorted((ROOT / "tests" / "fixtures" / "evtx-normalize").glob("*.json")):
+        if path.name == "changes.json":
+            continue
+        output = json.loads(path.read_text(encoding="utf-8"))
+        check("evtx-parse-result", output["summary"], path.name)
+        for event in output.get("events", []):
+            check("normalized-event", event, path.name)
+    print(f"+ normalizer output: {checked} document(s) against their schemas")
+    if not checked:
+        print("ERROR: no normalizer output found", file=sys.stderr)
+        errors += 1
+    return errors
+
+
 def main() -> int:
     print("+ schemas-test: validating fixtures")
     fixtures = sorted(ROOT.glob("schemas/*/v1/fixtures/*.json"))
@@ -60,7 +87,7 @@ def main() -> int:
         return 1
 
     registry = build_registry()
-    errors = 0
+    errors = check_normalizer_output(registry)
     for fixture in fixtures:
         schema_path = find_schema_for_fixture(fixture)
         print(f"+ {fixture.relative_to(ROOT)} against {schema_path.relative_to(ROOT)}")

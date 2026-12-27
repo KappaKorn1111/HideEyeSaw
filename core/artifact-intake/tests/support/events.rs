@@ -134,7 +134,7 @@ pub fn rec(id: u64) -> Rec {
     Rec {
         id,
         header_id: id,
-        time: EVENT_TIME + id * 10_000_000,
+        time: EVENT_TIME + (id % 1_000) * 10_000_000,
         event_id: 4624,
         level: 4,
         channel: Some(text("Security")),

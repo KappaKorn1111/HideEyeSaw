@@ -9,13 +9,17 @@ ADR 0009 placed hostile EVTX framing and a bounded binary-XML `System` decoder i
 
 ## Decision
 
-1. Implement Prompt 08 as the `normalize` module inside `core/artifact-intake`, reusing the same bounded EVTX framing and expanding the binary-XML decoder for System identifiers plus EventData/UserData.
-2. Original EVTX bytes are never modified. Event strings are never executed, never passed to a shell, and never treated as authoritative over raw record bytes.
-3. Parse status may be `complete` only when every record is accounted for with zero failures and zero skips. Corrupted or undecodable records produce structured `ParserError` entries, audit events, and a non-complete status (`partial`, `failed`, `resource_limited`, `quarantined`, or `cancelled`).
-4. Source offsets from EVTX framing are recorded as `exact` when validated against the artifact size. When byte offsets are unavailable, use an explicit non-byte fallback reference (artifact id, channel, record id, parser sequence, raw-record hash) labeled `offset_status: unavailable` — never fabricate offset `0`.
-5. `normalized_event_id` is a deterministic SHA-256 over parser identity, configuration fingerprint, artifact id, channel, record id, offset, sequence, and raw-record hash. Export never regenerates ids.
-6. JSON array, JSON Lines, parse-summary, error, and CSV exports require server-side authorization (`EvidenceInspect` to parse, `EvidenceExport` to export). CSV formula neutralization happens only in the export layer and does not rewrite legitimate negative numbers.
-7. Parser resource limits are explicit (`ParserLimits`) with safe production defaults and are recorded in parse metadata. Exhaustion yields `resource_limited` without silent continuation.
+1. Implement Prompt 08 as the `normalize` module inside `core/artifact-intake`. It has its own framing pass and shares the bounded binary-XML decoder with intake. Intake still reads only the `System` identifiers it needs.
+2. `Normalizer` is the only way to parse or export. It authorizes the caller (`EvidenceInspect` to parse, `EvidenceExport` to export), limits concurrent jobs across processes, and writes a hash-linked chain-of-custody file for every parse. If the attempt cannot be recorded, no result is returned.
+3. `parse_vaulted` takes the case, hash and size from the vault's record. `parse_bytes` is for bytes the caller already holds, and trusts the caller's case.
+4. Original EVTX bytes are only borrowed. Event strings are data: never executed, resolved, or preferred over the raw record.
+5. A parse is `complete` only when there are no errors, failures or skips. Every byte range that was not parsed is an error with its offset and length. A damaged chunk does not stop later chunks from being parsed.
+6. Every value in a record goes to a normalized field, `event_data` or `other_fields`, is noted in a warning, or fails the record. Bytes with no exact text form are kept as hexadecimal.
+7. `time_created` is the event's own `SystemTime`. Without one, it is the record's written time, marked `inferred`.
+8. EVTX framing always gives exact offsets. The labeled non-byte reference exists for sources without them. An offset is never invented.
+9. `normalized_event_id` is a SHA-256 over parser identity, configuration, artifact, channel, record ID, offset, sequence and raw-record hash. Export never regenerates it.
+10. An export approval covers one parse, format, destination and set of options. Exports are streamed under a size limit, and an export file gets its name only when complete and recorded.
+11. Expected output for each regression fixture is committed. A change to it fails the tests unless `changes.json` records a reason.
 
 ## Alternatives Considered
 
@@ -26,7 +30,8 @@ ADR 0009 placed hostile EVTX framing and a bounded binary-XML `System` decoder i
 
 ## Consequences
 
-- Operators can normalize authorized EVTX artifacts into deterministic records and exports without altering evidence bytes.
-- Decoder coverage remains bounded: rendered messages are rare in raw EVTX and stay null when absent; unsupported value types are preserved as hex with `encoding: unsupported` rather than invented text.
-- Regression fixtures are synthetic only; no sensitive real-world logs are committed.
-- Decision log gains D-016; docs live under `docs/normalize/`.
+- Operators can normalize authorized EVTX artifacts into deterministic records without altering evidence.
+- A record's own failure costs only that record, but a broken record length costs the rest of its 64 KiB chunk, because the next record cannot be found. The range is reported.
+- A chunk that fails its checksum is reported and not parsed, unless the file is flagged dirty. Records in slack space are reported as a byte count and not recovered.
+- All fixtures are synthetic. The decoder has not been compared with a reference parser on real Windows logs.
+- Exports of a parse need its custody file, so results from another workspace cannot be exported.

@@ -60,5 +60,15 @@
   "normalization_warnings": [
     "1 event data value has an unsupported type"
   ],
-  "created_at": "2024-06-01T12:05:00Z"
+  "created_at": "2024-06-01T12:05:00Z",
+  "source_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "record_written_filetime": 132223104000000000,
+  "other_fields": [
+    {
+      "name": "Event/System/EventID/@Qualifiers",
+      "value": "16384",
+      "encoding": "typed_string",
+      "unavailable": false
+    }
+  ]
 }

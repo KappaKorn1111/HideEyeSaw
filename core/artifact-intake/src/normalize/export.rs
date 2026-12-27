@@ -457,20 +457,13 @@ fn write_export(
     request: &ExportRequest,
     out: &mut Bounded<'_>,
 ) -> Result<Rendered, Fault> {
-    let mut events: Vec<&NormalizedEvent> = parse.records.iter().collect();
-    events.sort_by(|a, b| compare_normalized_events(a, b));
-    for event in &events {
-        validate_normalized_event(event, None, None)
-            .map_err(|err| Fault::Malformed(format!("an event is malformed: {err}")))?;
-        if event.source_artifact_id != parse.source_artifact_id
-            || event.source_sha256 != parse.source_sha256
-        {
-            return Err(Fault::Malformed(
-                "an event belongs to a different source artifact".into(),
-            ));
-        }
-    }
     let metadata = metadata(parse, request.format);
+    // A malformed event must not hide the summary or the errors, so only formats that hold
+    // events depend on them.
+    let events = match request.format {
+        ExportFormat::ParseSummary | ExportFormat::Errors => Vec::new(),
+        _ => checked_events(parse)?,
+    };
     let mut rendered = Rendered {
         count: events.len() as u64,
         truncated: 0,
@@ -530,6 +523,24 @@ fn write_export(
         }
     }
     Ok(rendered)
+}
+
+/// Every event in export order, or the reason one of them must not be exported.
+fn checked_events(parse: &EvtxParseResult) -> Result<Vec<&NormalizedEvent>, Fault> {
+    let mut events: Vec<&NormalizedEvent> = parse.records.iter().collect();
+    events.sort_by(|a, b| compare_normalized_events(a, b));
+    for event in &events {
+        validate_normalized_event(event, None, None)
+            .map_err(|err| Fault::Malformed(format!("an event is malformed: {err}")))?;
+        if event.source_artifact_id != parse.source_artifact_id
+            || event.source_sha256 != parse.source_sha256
+        {
+            return Err(Fault::Malformed(
+                "an event belongs to a different source artifact".into(),
+            ));
+        }
+    }
+    Ok(events)
 }
 
 fn metadata(parse: &EvtxParseResult, format: ExportFormat) -> Value {

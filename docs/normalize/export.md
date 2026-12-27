@@ -1,34 +1,46 @@
 # EVTX Normalized Export
 
-Exports operate on normalized records only. Original EVTX evidence is never rewritten.
+Exports are written from normalized records. Original EVTX evidence is never touched.
+
+`Normalizer::export` writes a new file with mode `0600` to the workspace's `exports` directory. `Normalizer::export_to` writes to a writer. Both return a receipt with the SHA-256, size and counts, and add the export to the parse's custody chain.
 
 ## Formats
 
-| Format | API | Contents |
-|---|---|---|
-| JSON array | `export_json_array` | Metadata + `events` array |
-| JSON Lines | `export_json_lines` | Metadata line, then one event per line |
-| Parse summary | `export_parse_summary` | Status, counts, limits, warnings |
-| Errors | `ExportFormat::Errors` | Structured parser errors |
-| CSV | `export_csv` | Tabular columns in stable order |
+| `ExportFormat` | Contents |
+|---|---|
+| `JsonArray` | `{"events": [...], "export": {...}}` |
+| `JsonLines` | A line with `{"export": {...}}`, then one event per line |
+| `ParseSummary` | `{"export": {...}, "summary": {...}}`; the summary follows `schemas/evtx-parse-result/v1` |
+| `Errors` | `{"errors": [...], "export": {...}}` |
+| `Csv` | A header row with `CSV_COLUMNS`, then one row per event |
+
+`export` holds the schema, ordering and parser versions, the source hash, the parse status and the counts. CSV has no place for them, so read them from the receipt, the custody chain or a summary export.
+
+`quarantined_record_count` is always 0: whole artifacts are quarantined, never single records.
 
 ## Authorization
 
-Exports require `EvidenceExport` through the policy engine (custodian role under baseline policies, with human approval). Unauthorized exports are denied and audited.
+Exports need `EvidenceExport`: the custodian role plus approval by another person under the baseline policies. The case comes from the parse and must match its custody record. An approval covers one parse, format, destination and set of CSV options.
+
+A refusal is added to the custody chain when the caller may at least inspect the evidence. Every refusal is in the policy decision log.
 
 ## Determinism
 
-- UTF-8
-- Canonical JSON key ordering (`sort_value`)
-- Deterministic record ordering (`ORDERING_VERSION` = `1.0.0`)
-- Explicit nulls for unavailable fields in JSON
-- Stable CSV column order (`CSV_COLUMNS`)
-- Export never regenerates `normalized_event_id`
+Exporting the same parse twice gives the same bytes: sorted JSON keys, explicit nulls, versioned event order. Parsing the same file again changes only the parse and error IDs and the clock times. `normalized_event_id` is never regenerated.
 
-## CSV formula handling
+## CSV
 
-Formula-like values (`=`, `+`, `@`, and non-numeric leading `-`) may be neutralized in the export layer only (`'` prefix) when `neutralize_csv_formulas` is set. Plain negative numbers are left unchanged. Neutralization never mutates stored evidence.
+- Values are quoted as RFC 4180 requires. A null and an empty string are both empty; use JSON to tell them apart.
+- `event_data` and `other_fields` are not in the CSV.
+- With `neutralize_csv_formulas`, values that a spreadsheet could run get a `'` prefix. Negative numbers are left alone. Stored records never change.
+- Values are cut only when `max_csv_field_chars` is set, and the receipt and custody chain record how many were.
 
-## Required event fields in JSON exports
+## Failures
 
-`normalized_event_id`, `source_artifact_id`, `source_sha256`, `channel`, `provider_name`, `event_id`, `record_id`, `source_offset`, `source_length`, `offset_status`, `time_created`, `timestamp_quality`, `event_data`, `rendered_message`, `raw_record_hash`, `parser_version`, `normalization_version`, `normalization_warnings`, plus schema/export metadata and parse counts.
+A failed export returns a structured error and is recorded as `evtx.export_failed`. `export` leaves no file. With `export_to`, discard whatever the writer received.
+
+| Code | Cause |
+|---|---|
+| `max_export_size_bytes` | The export would pass the limit |
+| `export_write_failed` | The file or writer refused the data |
+| `malformed_output` | An event disagrees with its source reference or its parse. Summary and error exports still work |

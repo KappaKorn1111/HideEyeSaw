@@ -1,0 +1,97 @@
+{
+  "csv": [
+    "normalized_event_id,source_artifact_id,channel,provider_name,event_id,record_id,source_offset,source_length,offset_status,time_created,timestamp_quality,level,task,opcode,process_id,thread_id,activity_id,related_activity_id,rendered_message,raw_record_hash,parser_version,normalization_version"
+  ],
+  "description": "The file ends inside its second record.",
+  "events": [],
+  "export": {
+    "counts": {
+      "error_count": 2,
+      "failed_record_count": 0,
+      "quarantined_record_count": 0,
+      "record_count": 0,
+      "skipped_record_count": 0,
+      "successfully_parsed_count": 0,
+      "warning_count": 0
+    },
+    "export_format": "json_array",
+    "normalization_version": "1.0.0",
+    "ordering_version": "1.0.0",
+    "parse_request_id": "00000000-0000-7000-8000-000000000000",
+    "parse_status": "failed",
+    "parser_version": "1.0.0",
+    "schema_version": "1.0.0",
+    "source_artifact_id": "artifact-1",
+    "source_sha256": "474657d78e6c97c113819bf7c2f6709f5c1a3970c942d342d049c160c1f8b3ba"
+  },
+  "id": "truncated-record",
+  "ordering_version": "1.0.0",
+  "parser_version": "1.0.0",
+  "source_sha256": "474657d78e6c97c113819bf7c2f6709f5c1a3970c942d342d049c160c1f8b3ba",
+  "summary": {
+    "active_limits": {
+      "max_concurrent_parsing_jobs": 2,
+      "max_event_data_size": 8192,
+      "max_evtx_file_size_bytes": 4194304,
+      "max_export_size_bytes": 8388608,
+      "max_output_record_count": 1000,
+      "max_parser_memory_bytes": 33554432,
+      "max_processing_time_seconds": 30,
+      "max_record_count": 1000,
+      "max_rendered_message_size": 2048
+    },
+    "case_id": "CASE-TEST",
+    "completed_at": "2026-01-01T00:00:00Z",
+    "error_count": 2,
+    "errors": [
+      {
+        "created_at": "2026-01-01T00:00:00Z",
+        "error_code": "missing_chunks",
+        "error_id": "00000000-0000-7000-8000-000000000000",
+        "error_message": "the EVTX file declares 1 chunks but holds 0",
+        "parse_request_id": "00000000-0000-7000-8000-000000000000",
+        "parser_state": "file_failure",
+        "record_id": null,
+        "recoverability": "non_recoverable",
+        "schema_version": "1.0.0",
+        "severity": "error",
+        "source_artifact_id": "artifact-1",
+        "source_length": null,
+        "source_offset": null
+      },
+      {
+        "created_at": "2026-01-01T00:00:00Z",
+        "error_code": "trailing_bytes",
+        "error_id": "00000000-0000-7000-8000-000000000000",
+        "error_message": "bytes after the last whole EVTX chunk were not parsed",
+        "parse_request_id": "00000000-0000-7000-8000-000000000000",
+        "parser_state": "file_failure",
+        "record_id": null,
+        "recoverability": "non_recoverable",
+        "schema_version": "1.0.0",
+        "severity": "error",
+        "source_artifact_id": "artifact-1",
+        "source_length": 1367,
+        "source_offset": 4096
+      }
+    ],
+    "failed_record_count": 0,
+    "first_failed_sequence": null,
+    "integrity_status": "unverified",
+    "last_successful_sequence": null,
+    "normalization_version": "1.0.0",
+    "parse_request_id": "00000000-0000-7000-8000-000000000000",
+    "parse_status": "failed",
+    "parser_name": "hideeyesaw-evtx",
+    "parser_version": "1.0.0",
+    "record_count": 0,
+    "resource_limit_status": "within_limits",
+    "schema_version": "1.0.0",
+    "skipped_record_count": 0,
+    "source_artifact_id": "artifact-1",
+    "source_sha256": "474657d78e6c97c113819bf7c2f6709f5c1a3970c942d342d049c160c1f8b3ba",
+    "successfully_parsed_count": 0,
+    "warning_count": 0,
+    "warnings": []
+  }
+}
