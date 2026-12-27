@@ -1,0 +1,43 @@
+{
+  "description": "An event whose offset failed validation is not exported.",
+  "export_error": "malformed_output",
+  "id": "offset-invalid",
+  "ordering_version": "1.0.0",
+  "parser_version": "1.0.0",
+  "source_sha256": "6f67bbf3268293c38dc3ff5688fcabf5fd38bf12af759faa8fa2b8f7be99f93b",
+  "summary": {
+    "active_limits": {
+      "max_concurrent_parsing_jobs": 2,
+      "max_event_data_size": 8192,
+      "max_evtx_file_size_bytes": 4194304,
+      "max_export_size_bytes": 8388608,
+      "max_output_record_count": 1000,
+      "max_parser_memory_bytes": 33554432,
+      "max_processing_time_seconds": 30,
+      "max_record_count": 1000,
+      "max_rendered_message_size": 2048
+    },
+    "case_id": "CASE-TEST",
+    "completed_at": "2026-01-01T00:00:00Z",
+    "error_count": 0,
+    "errors": [],
+    "failed_record_count": 0,
+    "first_failed_sequence": null,
+    "integrity_status": "unverified",
+    "last_successful_sequence": 0,
+    "normalization_version": "1.0.0",
+    "parse_request_id": "00000000-0000-7000-8000-000000000000",
+    "parse_status": "complete",
+    "parser_name": "hideeyesaw-evtx",
+    "parser_version": "1.0.0",
+    "record_count": 1,
+    "resource_limit_status": "within_limits",
+    "schema_version": "1.0.0",
+    "skipped_record_count": 0,
+    "source_artifact_id": "artifact-1",
+    "source_sha256": "6f67bbf3268293c38dc3ff5688fcabf5fd38bf12af759faa8fa2b8f7be99f93b",
+    "successfully_parsed_count": 1,
+    "warning_count": 0,
+    "warnings": []
+  }
+}

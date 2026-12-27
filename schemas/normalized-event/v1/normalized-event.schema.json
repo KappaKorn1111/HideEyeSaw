@@ -1,0 +1,362 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:normalized-event:v1",
+  "title": "HideEyeSaw Normalized Event",
+  "description": "One Windows event record normalized from an EVTX source artifact. Unavailable source fields are null, never omitted.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "normalized_event_id",
+    "source_artifact_id",
+    "channel",
+    "provider_name",
+    "provider_guid",
+    "event_id",
+    "event_version",
+    "level",
+    "task",
+    "opcode",
+    "keywords",
+    "record_id",
+    "source_offset",
+    "source_length",
+    "offset_status",
+    "time_created",
+    "timestamp_quality",
+    "computer",
+    "user_identifier",
+    "process_id",
+    "thread_id",
+    "activity_id",
+    "related_activity_id",
+    "event_data",
+    "rendered_message",
+    "raw_record_reference",
+    "raw_record_hash",
+    "parser_name",
+    "parser_version",
+    "normalization_version",
+    "source_order",
+    "parser_sequence",
+    "normalization_warnings",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "normalized_event_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256",
+      "description": "Deterministic SHA-256 hex identifier."
+    },
+    "source_artifact_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_guid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event_id": {
+      "type": [
+        "integer",
+        "string",
+        "null"
+      ],
+      "description": "Event ID as preserved from the source."
+    },
+    "event_version": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "level": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "task": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "opcode": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "keywords": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Hexadecimal or decimal string as preserved from the source."
+    },
+    "record_id": {
+      "type": [
+        "integer",
+        "string",
+        "null"
+      ]
+    },
+    "source_offset": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "source_length": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "offset_status": {
+      "type": "string",
+      "enum": [
+        "exact",
+        "approximate",
+        "unavailable",
+        "calculated",
+        "invalid"
+      ]
+    },
+    "offset_unavailable_reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Why an offset is unavailable or invalid; null when an exact offset is present."
+    },
+    "time_created_filetime": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "Original FILETIME ticks when available; retained alongside UTC time_created."
+    },
+    "source_reference": {
+      "$ref": "urn:hideeyesaw:schema:evtx-source-reference:v1",
+      "description": "Embedded source-preservation contract for forensic traceability."
+    },
+    "time_created": {
+      "anyOf": [
+        {
+          "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "timestamp_quality": {
+      "type": "string",
+      "enum": [
+        "exact",
+        "approximate",
+        "inferred",
+        "unknown",
+        "invalid"
+      ]
+    },
+    "computer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_identifier": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "process_id": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "thread_id": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "activity_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "related_activity_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "event_data": {
+      "type": "array",
+      "description": "Event data fields in source order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value",
+          "encoding",
+          "unavailable"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf16",
+              "typed_string",
+              "hex",
+              "null_value",
+              "unsupported"
+            ]
+          },
+          "unavailable": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "rendered_message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "raw_record_reference": {
+      "type": "string",
+      "minLength": 1
+    },
+    "raw_record_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase hex SHA-256 of the raw record bytes, or null when unavailable."
+    },
+    "parser_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "parser_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "normalization_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_order": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "parser_sequence": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "normalization_warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    },
+    "source_sha256": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256",
+      "description": "SHA-256 of the source EVTX artifact."
+    },
+    "record_written_filetime": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "description": "FILETIME ticks in the record header: when the record was written to the log."
+    },
+    "other_fields": {
+      "type": "array",
+      "description": "Source values with no property of their own, named by element path.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "value",
+          "encoding",
+          "unavailable"
+        ],
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "utf16",
+              "typed_string",
+              "hex",
+              "null_value",
+              "unsupported"
+            ]
+          },
+          "unavailable": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

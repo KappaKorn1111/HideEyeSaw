@@ -19,7 +19,7 @@ HideEyeSaw is a monorepo with strict ownership boundaries. Packages may integrat
 ## Component Responsibilities
 
 - **domain** — Prompt 03 entity SSOT: schemas-aligned models, lifecycle transitions, canonical hashing, evidence sealing, SQLite sealed-immutability
-- **artifact-intake** — secure multi-format intake (EVTX/JSON/XML/ZIP/CSV/directory), quarantine, normalized manifests, resource limits, vault hand-off
+- **artifact-intake** — secure multi-format intake (EVTX/JSON/XML/ZIP/CSV/directory), quarantine, normalized manifests, resource limits, vault hand-off, plus authorized EVTX normalize/export (`normalize`)
 - **evidence** — seal, verify, access audit events
 - **vault** — local evidence vault: CAS blobs, SQLite metadata, CoC, duplicates, encryption-at-rest, recovery
 - **detection** — rule pre-validation, evidence-linked results

@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0.0",
+  "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+  "source_sha256": "bf47dbb30a6e8f127fc68274297a579bcb2c46ad374d9e103940c63ce5bd7e05",
+  "source_channel": null,
+  "record_id": null,
+  "source_offset": null,
+  "source_length": null,
+  "raw_record_hash": null,
+  "offset_status": "unavailable",
+  "reference_status": "incomplete",
+  "parser_version": "1.0.0",
+  "normalization_version": "1.0.0",
+  "offset_unavailable_reason": "Source record offset was not reported",
+  "reference_kind": "non_byte_fallback",
+  "parser_sequence": 0
+}

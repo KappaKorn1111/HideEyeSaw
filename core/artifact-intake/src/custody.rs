@@ -64,37 +64,56 @@ impl CustodyChain {
     pub fn append(
         &mut self,
         event_type: ChainEventType,
-        (actor_type, actor_id): (ActorType, &str),
+        actor: (ActorType, &str),
         reason: &str,
         details: CustodyDetails,
     ) -> Result<String, IntakeError> {
+        let mut ids = self.append_all(actor, vec![(event_type, reason.into(), details)])?;
+        Ok(ids.remove(0))
+    }
+
+    /// Append several events by one actor with a single flush. Returns their ids in order.
+    ///
+    /// # Errors
+    /// Returns persistence errors.
+    pub fn append_all(
+        &mut self,
+        (actor_type, actor_id): (ActorType, &str),
+        events: Vec<(ChainEventType, String, CustodyDetails)>,
+    ) -> Result<Vec<String>, IntakeError> {
         let broken = |err: String| IntakeError::Persistence(format!("custody event: {err}"));
-        let event = build_chain_event(
-            event_type,
-            None,
-            None,
-            actor_type,
-            actor_id,
-            chrono::Utc::now(),
-            reason,
-            details.source,
-            details.destination,
-            self.last.clone(),
-            Metadata::from_map(details.metadata).map_err(|err| broken(err.to_string()))?,
-            None,
-        )
-        .map_err(|err| broken(err.to_string()))?;
-        let mut line = serde_json::to_vec(&event).map_err(|err| broken(err.to_string()))?;
-        line.push(b'\n');
+        let mut last = self.last.clone();
+        let (mut ids, mut lines) = (Vec::new(), Vec::new());
+        for (event_type, reason, details) in events {
+            let event = build_chain_event(
+                event_type,
+                None,
+                None,
+                actor_type,
+                actor_id,
+                chrono::Utc::now(),
+                &reason,
+                details.source,
+                details.destination,
+                last,
+                Metadata::from_map(details.metadata).map_err(|err| broken(err.to_string()))?,
+                None,
+            )
+            .map_err(|err| broken(err.to_string()))?;
+            serde_json::to_writer(&mut lines, &event).map_err(|err| broken(err.to_string()))?;
+            lines.push(b'\n');
+            last = Some(event.event_hash);
+            ids.push(event.event_id.to_string());
+        }
         let mut file = fs::OpenOptions::new()
             .append(true)
             .open(&self.path)
             .map_err(io)?;
-        file.write_all(&line)
+        file.write_all(&lines)
             .and_then(|()| file.sync_data())
             .map_err(io)?;
-        self.last = Some(event.event_hash);
-        Ok(event.event_id.to_string())
+        self.last = last;
+        Ok(ids)
     }
 }
 

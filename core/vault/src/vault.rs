@@ -1018,6 +1018,20 @@ impl Vault {
         self.meta.get_artifact(artifact_id)
     }
 
+    /// Case an artifact was ingested under, from the vault's own record.
+    ///
+    /// # Errors
+    /// Returns authorization and not-found errors.
+    pub fn artifact_case(
+        &self,
+        artifact_id: EntityId,
+        caller: impl Into<Caller>,
+    ) -> Result<String, VaultError> {
+        self.authorize_artifact(&caller.into(), Action::EvidenceInspect, artifact_id, &[])?;
+        let provenance = self.meta.get_provenance(artifact_id)?;
+        Ok(case_of(&provenance.authorization_scope).to_string())
+    }
+
     /// List the artifacts the caller may inspect.
     ///
     /// # Errors

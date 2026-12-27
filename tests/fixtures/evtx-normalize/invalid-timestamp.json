@@ -1,0 +1,143 @@
+{
+  "csv": [
+    "normalized_event_id,source_artifact_id,channel,provider_name,event_id,record_id,source_offset,source_length,offset_status,time_created,timestamp_quality,level,task,opcode,process_id,thread_id,activity_id,related_activity_id,rendered_message,raw_record_hash,parser_version,normalization_version",
+    "24bfbd04ae10793f449127772f24154fa734ad7e903fb33235a1f81de5aa9ca7,artifact-1,Security,HideEyeSaw-Synthetic,4624,1,4608,835,exact,,invalid,4,,,4242,7,,,,aebf2478bfaadf7ec611b4573750f752f677861672e645cb3ab4a5554a9f7215,1.0.0,1.0.0"
+  ],
+  "description": "A time outside the FILETIME range keeps its original ticks.",
+  "events": [
+    {
+      "activity_id": null,
+      "channel": "Security",
+      "computer": null,
+      "created_at": "2026-01-01T00:00:00Z",
+      "event_data": [
+        {
+          "encoding": "utf16",
+          "name": "User",
+          "unavailable": false,
+          "value": "alice"
+        }
+      ],
+      "event_id": 4624,
+      "event_version": null,
+      "keywords": null,
+      "level": 4,
+      "normalization_version": "1.0.0",
+      "normalization_warnings": [
+        "the event timestamp is invalid"
+      ],
+      "normalized_event_id": "24bfbd04ae10793f449127772f24154fa734ad7e903fb33235a1f81de5aa9ca7",
+      "offset_status": "exact",
+      "offset_unavailable_reason": null,
+      "opcode": null,
+      "other_fields": [
+        {
+          "encoding": "typed_string",
+          "name": "Event/System/TimeCreated/@SystemTime",
+          "unavailable": false,
+          "value": "18446744073709551615"
+        }
+      ],
+      "parser_name": "hideeyesaw-evtx",
+      "parser_sequence": 0,
+      "parser_version": "1.0.0",
+      "process_id": 4242,
+      "provider_guid": null,
+      "provider_name": "HideEyeSaw-Synthetic",
+      "raw_record_hash": "aebf2478bfaadf7ec611b4573750f752f677861672e645cb3ab4a5554a9f7215",
+      "raw_record_reference": "artifact=artifact-1;sha256=ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660;offset=4608;length=835;record_id=1;seq=0",
+      "record_id": 1,
+      "record_written_filetime": 18446744073709551615,
+      "related_activity_id": null,
+      "rendered_message": null,
+      "schema_version": "1.0.0",
+      "source_artifact_id": "artifact-1",
+      "source_length": 835,
+      "source_offset": 4608,
+      "source_order": 0,
+      "source_reference": {
+        "normalization_version": "1.0.0",
+        "offset_status": "exact",
+        "offset_unavailable_reason": null,
+        "parser_sequence": 0,
+        "parser_version": "1.0.0",
+        "raw_record_hash": "aebf2478bfaadf7ec611b4573750f752f677861672e645cb3ab4a5554a9f7215",
+        "record_id": "1",
+        "reference_kind": "byte_offset",
+        "reference_status": "valid",
+        "schema_version": "1.0.0",
+        "source_artifact_id": "artifact-1",
+        "source_channel": "Security",
+        "source_length": 835,
+        "source_offset": 4608,
+        "source_sha256": "ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660"
+      },
+      "source_sha256": "ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660",
+      "task": null,
+      "thread_id": 7,
+      "time_created": null,
+      "time_created_filetime": 18446744073709551615,
+      "timestamp_quality": "invalid",
+      "user_identifier": null
+    }
+  ],
+  "export": {
+    "counts": {
+      "error_count": 0,
+      "failed_record_count": 0,
+      "quarantined_record_count": 0,
+      "record_count": 1,
+      "skipped_record_count": 0,
+      "successfully_parsed_count": 1,
+      "warning_count": 1
+    },
+    "export_format": "json_array",
+    "normalization_version": "1.0.0",
+    "ordering_version": "1.0.0",
+    "parse_request_id": "00000000-0000-7000-8000-000000000000",
+    "parse_status": "complete",
+    "parser_version": "1.0.0",
+    "schema_version": "1.0.0",
+    "source_artifact_id": "artifact-1",
+    "source_sha256": "ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660"
+  },
+  "id": "invalid-timestamp",
+  "ordering_version": "1.0.0",
+  "parser_version": "1.0.0",
+  "source_sha256": "ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660",
+  "summary": {
+    "active_limits": {
+      "max_concurrent_parsing_jobs": 2,
+      "max_event_data_size": 8192,
+      "max_evtx_file_size_bytes": 4194304,
+      "max_export_size_bytes": 8388608,
+      "max_output_record_count": 1000,
+      "max_parser_memory_bytes": 33554432,
+      "max_processing_time_seconds": 30,
+      "max_record_count": 1000,
+      "max_rendered_message_size": 2048
+    },
+    "case_id": "CASE-TEST",
+    "completed_at": "2026-01-01T00:00:00Z",
+    "error_count": 0,
+    "errors": [],
+    "failed_record_count": 0,
+    "first_failed_sequence": null,
+    "integrity_status": "unverified",
+    "last_successful_sequence": 0,
+    "normalization_version": "1.0.0",
+    "parse_request_id": "00000000-0000-7000-8000-000000000000",
+    "parse_status": "complete",
+    "parser_name": "hideeyesaw-evtx",
+    "parser_version": "1.0.0",
+    "record_count": 1,
+    "resource_limit_status": "within_limits",
+    "schema_version": "1.0.0",
+    "skipped_record_count": 0,
+    "source_artifact_id": "artifact-1",
+    "source_sha256": "ec5f28a30755246549df4843813928d992233163c22fba40330aa9cd90fb0660",
+    "successfully_parsed_count": 1,
+    "warning_count": 1,
+    "warnings": []
+  }
+}

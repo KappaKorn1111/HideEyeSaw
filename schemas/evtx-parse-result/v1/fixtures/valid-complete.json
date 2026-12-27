@@ -1,0 +1,56 @@
+{
+  "schema_version": "1.0.0",
+  "parse_request_id": "018f1a2b-3c4d-7000-8000-000000000802",
+  "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+  "source_sha256": "bf47dbb30a6e8f127fc68274297a579bcb2c46ad374d9e103940c63ce5bd7e05",
+  "parser_name": "hideeyesaw-evtx",
+  "parser_version": "1.0.0",
+  "normalization_version": "1.0.0",
+  "parse_status": "partial",
+  "record_count": 2,
+  "successfully_parsed_count": 1,
+  "failed_record_count": 1,
+  "skipped_record_count": 0,
+  "warning_count": 1,
+  "error_count": 1,
+  "resource_limit_status": "within_limits",
+  "integrity_status": "verified",
+  "active_limits": {
+    "max_evtx_file_size_bytes": 67108864,
+    "max_record_count": 500000,
+    "max_event_data_size": 65536,
+    "max_rendered_message_size": 16384,
+    "max_parser_memory_bytes": 268435456,
+    "max_processing_time_seconds": 300,
+    "max_output_record_count": 500000,
+    "max_export_size_bytes": 268435456,
+    "max_concurrent_parsing_jobs": 4
+  },
+  "normalized_record_ids": [
+    "1cc9eb227b7d34487258d737580965707d9991fb303ea26c1fd588e894734339"
+  ],
+  "errors": [
+    {
+      "schema_version": "1.0.0",
+      "error_id": "018f1a2b-3c4d-7000-8000-000000000804",
+      "parse_request_id": "018f1a2b-3c4d-7000-8000-000000000802",
+      "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+      "error_code": "binxml_decode",
+      "error_message": "Record binary XML could not be decoded",
+      "record_id": 2,
+      "source_offset": 5632,
+      "source_length": 512,
+      "parser_state": "record_failure",
+      "severity": "error",
+      "recoverability": "recoverable",
+      "created_at": "2024-06-01T12:05:00Z"
+    }
+  ],
+  "completed_at": "2024-06-01T12:05:00Z",
+  "case_id": "CASE-1",
+  "warnings": [
+    "the EVTX file is flagged dirty; its header counts may be stale"
+  ],
+  "last_successful_sequence": 0,
+  "first_failed_sequence": null
+}

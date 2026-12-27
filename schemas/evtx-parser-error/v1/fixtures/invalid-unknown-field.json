@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "error_id": "018f1a2b-3c4d-7000-8000-000000000803",
+  "parse_request_id": "018f1a2b-3c4d-7000-8000-000000000802",
+  "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+  "error_code": "invalid_header_size",
+  "error_message": "EVTX file header is invalid",
+  "record_id": null,
+  "source_offset": null,
+  "source_length": null,
+  "parser_state": "file_failure",
+  "severity": "critical",
+  "recoverability": "non_recoverable",
+  "created_at": "2024-06-01T12:05:00Z",
+  "unexpected_field": true
+}

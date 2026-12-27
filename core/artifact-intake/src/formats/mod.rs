@@ -1,6 +1,6 @@
 //! Safe format parsers — content is treated only as data; never executed.
 
-mod binxml;
+pub(crate) mod binxml;
 pub mod csv;
 pub mod directory;
 pub mod evtx;
