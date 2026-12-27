@@ -1,0 +1,64 @@
+{
+  "schema_version": "1.0.0",
+  "normalized_event_id": "1cc9eb227b7d34487258d737580965707d9991fb303ea26c1fd588e894734339",
+  "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+  "channel": "Security",
+  "provider_name": "Microsoft-Windows-Security-Auditing",
+  "provider_guid": "{54849625-5478-4994-a5ba-3e3b0328c30d}",
+  "event_id": 4624,
+  "event_version": 2,
+  "level": 0,
+  "task": 12544,
+  "opcode": 0,
+  "keywords": "0x8020000000000000",
+  "record_id": 1,
+  "source_offset": 4608,
+  "source_length": 1024,
+  "offset_status": "exact",
+  "time_created": "2024-06-01T12:00:00Z",
+  "timestamp_quality": "exact",
+  "computer": "LAB-HOST-01",
+  "user_identifier": "S-1-5-18",
+  "process_id": 612,
+  "thread_id": 640,
+  "activity_id": "{00000000-0000-0000-0000-000000000001}",
+  "related_activity_id": "{00000000-0000-0000-0000-000000000002}",
+  "event_data": [
+    {
+      "name": "TargetUserName",
+      "value": "lab-user",
+      "encoding": "utf16",
+      "unavailable": false
+    },
+    {
+      "name": "BinaryData",
+      "value": "deadbeef",
+      "encoding": "hex",
+      "unavailable": false
+    },
+    {
+      "name": "TargetLogonGuid",
+      "value": null,
+      "encoding": "null_value",
+      "unavailable": false
+    },
+    {
+      "name": null,
+      "value": null,
+      "encoding": "unsupported",
+      "unavailable": true
+    }
+  ],
+  "rendered_message": "Synthetic logon event",
+  "raw_record_reference": "artifact=018f1a2b-3c4d-7000-8000-000000000801;sha256=bf47dbb30a6e8f127fc68274297a579bcb2c46ad374d9e103940c63ce5bd7e05;offset=4608;length=1024;record_id=1;seq=0",
+  "raw_record_hash": "692a4b74499585535326689065db1f07e3aa3762c3ccdf5d5b2012154c62e4f0",
+  "parser_name": "hideeyesaw-evtx",
+  "parser_version": "1.0.0",
+  "normalization_version": "1.0.0",
+  "source_order": 0,
+  "parser_sequence": 0,
+  "normalization_warnings": [
+    "1 event data value has an unsupported type"
+  ],
+  "created_at": "2024-06-01T12:05:00Z"
+}

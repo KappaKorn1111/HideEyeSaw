@@ -17,8 +17,9 @@
 | **D-013** | Local HideEyeSaw evidence vault (`core/vault`) uses SQLite metadata + SHA-256 content-addressed blobs, required ChaCha20-Poly1305 encryption at rest in production, append-only chain-of-custody, exact duplicate detection, and explicit incomplete-ingest repair — without redefining Artifact/Evidence schemas. | Fortress integrity/privacy for local-first evidence preservation. | Accepted | 2026-12-26 |
 | **D-014** | Artifact intake (`core/artifact-intake`) accepts EVTX/JSON/XML/ZIP/CSV/directories as data only. It requires an existing vault, opens files relative to directory descriptors without following links, enforces configurable limits, quarantines or rejects refused input, and uses a bounded in-house EVTX decoder. | Hostile input must not execute, escape its authorized root, or become evidence unvalidated. | Accepted | 2026-12-26 |
 | **D-015** | HideEyeSaw policy authorization (`core/policy`) is deny-by-default ABAC over the domain Policy SSOT, with human approvals, AI self-permission Fortress boundary, append-only decision logs, and server-side enforcement in vault, intake and job gates — Fortress gates remain intact. | Least-privilege authorization without client-side authority or invented subsystem names (D-002). | Accepted | 2026-12-26 |
+| **D-016** | EVTX normalization (`core/artifact-intake::normalize`) expands the bounded decoder for authorized full-record normalization, source-offset preservation, structured failures, resource limits, deterministic ordering, and authorized JSON/CSV export — without inventing a new subsystem or altering original EVTX bytes. | Completes the Normalize step for Windows Event Logs while keeping hostile-format parsing in artifact-intake (ADR 0009 / D-014) and respecting D-002 naming. | Accepted | 2026-12-27 |
 
 ## Notes
 
-- Detailed ADR write-ups for monorepo/Rust/console/local-first/CI/domain/console-shell/vault/intake/policy live in `docs/decisions/`.
+- Detailed ADR write-ups for monorepo/Rust/console/local-first/CI/domain/console-shell/vault/intake/policy/EVTX-normalization live in `docs/decisions/`.
 - Changes to accepted decisions require a new ADR and an update to this table.

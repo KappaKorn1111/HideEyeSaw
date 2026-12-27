@@ -79,6 +79,7 @@ firmware/             Target/boot/update metadata + build metadata
 virtual-hardware/     Device defs, QEMU/Renode descriptors, scenarios
 rules/                Sigma + custom rules and rule schemas
 docs/intake/           Secure multi-format intake + quarantine + manifest docs
+docs/normalize/       EVTX normalize/export contracts (Prompt 08)
 docs/policy/          Authorization, approvals, AI permissions, decision logs
 schemas/              Draft 2020-12 domain schemas (urn:hideeyesaw:schema:…:v1)
 tests/                Integration/e2e/security/regression + compatibility fixtures

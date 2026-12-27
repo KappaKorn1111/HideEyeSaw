@@ -1,0 +1,180 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:evtx-parse-result:v1",
+  "title": "HideEyeSaw EVTX Parse Result",
+  "description": "Summary of one EVTX parse request. Normalized records are stored separately and are not embedded.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "parse_request_id",
+    "source_artifact_id",
+    "source_sha256",
+    "parser_name",
+    "parser_version",
+    "normalization_version",
+    "parse_status",
+    "record_count",
+    "successfully_parsed_count",
+    "failed_record_count",
+    "skipped_record_count",
+    "warning_count",
+    "error_count",
+    "resource_limit_status",
+    "integrity_status",
+    "active_limits",
+    "errors",
+    "completed_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "parse_request_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "source_artifact_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_sha256": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "parser_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "parser_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "normalization_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "parse_status": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "failed",
+        "quarantined",
+        "resource_limited",
+        "cancelled"
+      ]
+    },
+    "record_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "successfully_parsed_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "failed_record_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "skipped_record_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "warning_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "error_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "resource_limit_status": {
+      "type": "string",
+      "enum": [
+        "within_limits",
+        "approaching",
+        "exceeded",
+        "unknown"
+      ]
+    },
+    "integrity_status": {
+      "type": "string",
+      "enum": [
+        "verified",
+        "unverified",
+        "mismatch",
+        "unavailable"
+      ]
+    },
+    "active_limits": {
+      "type": "object",
+      "description": "Parser limits in force for this request.",
+      "additionalProperties": false,
+      "required": [
+        "max_evtx_file_size_bytes",
+        "max_record_count",
+        "max_event_data_size",
+        "max_rendered_message_size",
+        "max_parser_memory_bytes",
+        "max_processing_time_seconds",
+        "max_output_record_count",
+        "max_export_size_bytes",
+        "max_concurrent_parsing_jobs"
+      ],
+      "properties": {
+        "max_evtx_file_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_record_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_event_data_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_rendered_message_size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_parser_memory_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_processing_time_seconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_output_record_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_export_size_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_concurrent_parsing_jobs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "normalized_record_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+      },
+      "description": "Optional normalized_event_id values of the separately stored records."
+    },
+    "errors": {
+      "type": "array",
+      "minItems": 0,
+      "items": {
+        "$ref": "urn:hideeyesaw:schema:evtx-parser-error:v1"
+      }
+    },
+    "completed_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    }
+  }
+}

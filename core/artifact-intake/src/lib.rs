@@ -4,8 +4,9 @@
 //! authorized inputs without executing imported content.
 //!
 //! Preserves the Prompt 02 [`intake_artifact`] / [`ArtifactRecord`] API used by
-//! `hideeyesaw-evidence`, and adds the Prompt 06 pipeline for EVTX, JSON, XML,
-//! ZIP, CSV, and directory intake with quarantine and normalized manifests.
+//! `hideeyesaw-evidence`, adds the Prompt 06 pipeline for EVTX, JSON, XML,
+//! ZIP, CSV, and directory intake with quarantine and normalized manifests,
+//! and Prompt 08 authorized EVTX normalize/export ([`normalize`]).
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -39,6 +40,7 @@ pub mod legacy;
 pub mod lifecycle;
 pub mod limits;
 pub mod manifest;
+pub mod normalize;
 pub mod path_safety;
 pub mod pipeline;
 pub mod quarantine;

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:evtx-parser-error:v1",
+  "title": "HideEyeSaw EVTX Parser Error",
+  "description": "Structured warning or failure raised while parsing, normalizing, or exporting an EVTX source artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "error_id",
+    "parse_request_id",
+    "source_artifact_id",
+    "error_code",
+    "error_message",
+    "record_id",
+    "source_offset",
+    "source_length",
+    "parser_state",
+    "severity",
+    "recoverability",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "error_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "parse_request_id": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/entityId"
+    },
+    "source_artifact_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "error_code": {
+      "type": "string",
+      "minLength": 1
+    },
+    "error_message": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "record_id": {
+      "type": [
+        "integer",
+        "string",
+        "null"
+      ]
+    },
+    "source_offset": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "source_length": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "parser_state": {
+      "type": "string",
+      "enum": [
+        "warning",
+        "record_failure",
+        "file_failure",
+        "resource_failure",
+        "export_failure",
+        "integrity_failure"
+      ]
+    },
+    "severity": {
+      "type": "string",
+      "enum": [
+        "info",
+        "warning",
+        "error",
+        "critical"
+      ]
+    },
+    "recoverability": {
+      "type": "string",
+      "enum": [
+        "recoverable",
+        "non_recoverable",
+        "unknown"
+      ]
+    },
+    "created_at": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/timestamp"
+    }
+  }
+}

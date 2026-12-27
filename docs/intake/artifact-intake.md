@@ -108,7 +108,7 @@ The workspace holds `quarantine/`, `manifests/`, `custody/`, `temporary/`, and `
 
 - Intake runs only on Unix-like systems.
 - ZIP members are listed and hashed, but are not vault artifacts of their own. Nested archives are not opened.
-- EVTX event data and message text are not normalized. Records whose binary XML cannot be decoded are kept and marked `decode_error`.
+- Intake EVTX records still omit full EventData normalization in manifests (`complete_field_preservation: false`). Records whose binary XML cannot be decoded are kept and marked `decode_error`. Full authorized normalization and export live in `core/artifact-intake::normalize` (see `docs/normalize/`).
 - UTF-16 text is refused as `invalid_encoding`.
 - Each file is held in memory while it is parsed, up to `max_file_size_bytes`.
 - Custody files are tamper-evident, not signed. Someone who can rewrite a whole file can rebuild its chain.

@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hideeyesaw:schema:evtx-source-reference:v1",
+  "title": "HideEyeSaw EVTX Source Reference",
+  "description": "Forensic reference from a normalized event back to its record in the original EVTX source artifact.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "source_artifact_id",
+    "source_sha256",
+    "source_channel",
+    "record_id",
+    "source_offset",
+    "source_length",
+    "raw_record_hash",
+    "offset_status",
+    "reference_status",
+    "parser_version",
+    "normalization_version",
+    "offset_unavailable_reason",
+    "reference_kind"
+  ],
+  "properties": {
+    "schema_version": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/schemaVersion"
+    },
+    "source_artifact_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_sha256": {
+      "$ref": "urn:hideeyesaw:schema:common:v1#/$defs/sha256"
+    },
+    "source_channel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "record_id": {
+      "type": [
+        "integer",
+        "string",
+        "null"
+      ]
+    },
+    "source_offset": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "source_length": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "raw_record_hash": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase hex SHA-256 of the raw record bytes, or null when unavailable."
+    },
+    "offset_status": {
+      "type": "string",
+      "enum": [
+        "exact",
+        "approximate",
+        "unavailable",
+        "calculated",
+        "invalid"
+      ]
+    },
+    "reference_status": {
+      "type": "string",
+      "enum": [
+        "valid",
+        "incomplete",
+        "unavailable",
+        "invalid",
+        "unverifiable"
+      ]
+    },
+    "parser_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "normalization_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "offset_unavailable_reason": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reference_kind": {
+      "type": "string",
+      "enum": [
+        "byte_offset",
+        "non_byte_fallback"
+      ]
+    }
+  }
+}

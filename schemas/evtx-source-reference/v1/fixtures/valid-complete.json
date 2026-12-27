@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0.0",
+  "source_artifact_id": "018f1a2b-3c4d-7000-8000-000000000801",
+  "source_sha256": "bf47dbb30a6e8f127fc68274297a579bcb2c46ad374d9e103940c63ce5bd7e05",
+  "source_channel": "Security",
+  "record_id": 1,
+  "source_offset": 4608,
+  "source_length": 1024,
+  "raw_record_hash": "692a4b74499585535326689065db1f07e3aa3762c3ccdf5d5b2012154c62e4f0",
+  "offset_status": "exact",
+  "reference_status": "valid",
+  "parser_version": "1.0.0",
+  "normalization_version": "1.0.0",
+  "offset_unavailable_reason": null,
+  "reference_kind": "byte_offset"
+}
